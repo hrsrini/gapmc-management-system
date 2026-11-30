@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -84,6 +84,9 @@ export default function MarketAdvanceLedger() {
   const [refundMode, setRefundMode] = useState("Cash");
   const [refundChequeUtr, setRefundChequeUtr] = useState("");
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("All");
+  /** Stable per in-flight click so double-submit hits server idempotency. */
+  const depositRequestIdRef = useRef<string | null>(null);
+  const refundRequestIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (traderFromUrl) setTraderLicenceId(traderFromUrl);
@@ -111,11 +114,12 @@ export default function MarketAdvanceLedger() {
       const amt = Number(depositAmount);
       if (!traderLicenceId.trim()) throw new Error("Select a trader first.");
       if (!Number.isFinite(amt) || amt <= 0) throw new Error("Deposit amount must be > 0.");
+      if (!depositRequestIdRef.current) depositRequestIdRef.current = newClientRequestId();
       const payload: Record<string, unknown> = {
         traderLicenceId: traderLicenceId.trim(),
         amountInr: amt,
         paymentMode,
-        clientRequestId: newClientRequestId(),
+        clientRequestId: depositRequestIdRef.current,
         remarks: depositRemarks.trim() || undefined,
       };
       if (chequeUtr.trim()) {
@@ -133,6 +137,7 @@ export default function MarketAdvanceLedger() {
       return body as { receiptId?: string; receiptNo?: string; transactionRef?: string };
     },
     onSuccess: (body) => {
+      depositRequestIdRef.current = null;
       if (url) qc.invalidateQueries({ queryKey: [url] });
       setDepositAmount("");
       setChequeUtr("");
@@ -146,7 +151,10 @@ export default function MarketAdvanceLedger() {
             : undefined,
       });
     },
-    onError: (e: Error) => toast({ title: "Deposit failed", description: e.message, variant: "destructive" }),
+    onError: (e: Error) => {
+      // Keep request id so a retry of the same click is idempotent; clear if user edits amount later.
+      toast({ title: "Deposit failed", description: e.message, variant: "destructive" });
+    },
   });
 
   const refundMutation = useMutation({
@@ -157,11 +165,12 @@ export default function MarketAdvanceLedger() {
       if (amt > available + 0.01) {
         throw new Error(`Refund cannot exceed unadjusted balance (${formatInr(available)}).`);
       }
+      if (!refundRequestIdRef.current) refundRequestIdRef.current = newClientRequestId();
       const payload: Record<string, unknown> = {
         traderLicenceId: traderLicenceId.trim(),
         amountInr: amt,
         paymentMode: refundMode,
-        clientRequestId: newClientRequestId(),
+        clientRequestId: refundRequestIdRef.current,
       };
       if (refundChequeUtr.trim()) {
         if (refundMode === "Cash") payload.utrNo = refundChequeUtr.trim();
@@ -178,6 +187,7 @@ export default function MarketAdvanceLedger() {
       return body as { receiptId?: string; receiptNo?: string; transactionRef?: string };
     },
     onSuccess: (body) => {
+      refundRequestIdRef.current = null;
       if (url) qc.invalidateQueries({ queryKey: [url] });
       setRefundAmount("");
       setRefundChequeUtr("");
@@ -190,6 +200,14 @@ export default function MarketAdvanceLedger() {
     },
     onError: (e: Error) => toast({ title: "Refund failed", description: e.message, variant: "destructive" }),
   });
+
+  useEffect(() => {
+    depositRequestIdRef.current = null;
+  }, [depositAmount, paymentMode, traderLicenceId]);
+
+  useEffect(() => {
+    refundRequestIdRef.current = null;
+  }, [refundAmount, refundMode, traderLicenceId]);
 
   const cols: ReportTableColumn[] = useMemo(
     () => [

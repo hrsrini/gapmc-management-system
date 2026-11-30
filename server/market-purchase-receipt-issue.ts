@@ -18,6 +18,54 @@ import {
   roundInr2,
 } from "./market-fee-advance-ledger";
 
+async function applyAdvanceAdjustmentIfNeeded(args: {
+  purchaseId: string;
+  traderLicenceId: string;
+  yardId: string;
+  entryDate: string;
+  feeRounded: number;
+  receiptId: string;
+  createdBy: string;
+}): Promise<boolean> {
+  if (args.feeRounded <= 0) return false;
+
+  const [existingAdj] = await db
+    .select({ id: marketFeeLedger.id })
+    .from(marketFeeLedger)
+    .where(
+      and(eq(marketFeeLedger.receiptId, args.receiptId), eq(marketFeeLedger.entryType, "Adjustment")),
+    )
+    .limit(1);
+  if (existingAdj) return true;
+
+  const advBal = await getMarketFeeAdvanceBalance(args.traderLicenceId);
+  if (advBal < args.feeRounded - 0.01) return false;
+
+  const mfaRef = await allocateMfaShortRef(args.yardId);
+  await db.insert(marketFeeLedger).values({
+    id: nanoid(),
+    traderLicenceId: args.traderLicenceId,
+    yardId: args.yardId,
+    entryDate: args.entryDate,
+    entryType: "Adjustment",
+    amountInr: roundInr2(-args.feeRounded),
+    receiptId: args.receiptId,
+    sourceModule: "M-04",
+    sourceRecordId: buildMfaSourceRecordId(mfaRef, args.purchaseId),
+    createdBy: args.createdBy,
+    createdAt: new Date().toISOString(),
+  });
+  await db
+    .update(iomsReceipts)
+    .set({
+      status: "Paid",
+      gatewayRef: "AdvanceAdjust",
+      narration: "Amount adjusted against Individual Deposit (Market Fee).",
+    })
+    .where(eq(iomsReceipts.id, args.receiptId));
+  return true;
+}
+
 export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
   purchaseId: string;
   createdBy: string;
@@ -34,6 +82,21 @@ export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
     responseRow.marketFeeAmount != null &&
     Number(responseRow.marketFeeAmount) >= 0;
 
+  if (!shouldCreateReceipt && responseRow.receiptId) {
+    // Receipt already linked — still try to backfill a missing advance adjustment.
+    const feeRounded = applyInvoiceNearestRupeeRounding(Number(responseRow.marketFeeAmount ?? 0) || 0).finalAmount;
+    await applyAdvanceAdjustmentIfNeeded({
+      purchaseId: String(responseRow.id),
+      traderLicenceId: String(responseRow.traderLicenceId),
+      yardId: String(responseRow.yardId),
+      entryDate: String(responseRow.transactionDate).slice(0, 10),
+      feeRounded,
+      receiptId: String(responseRow.receiptId),
+      createdBy: args.createdBy,
+    });
+    return { receiptId: responseRow.receiptId };
+  }
+
   if (!shouldCreateReceipt) {
     return { receiptId: responseRow.receiptId ?? null };
   }
@@ -45,10 +108,11 @@ export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
     .limit(1);
 
   let receiptRow = existingReceipt ?? null;
-  if (!receiptRow) {
-    const advBal = await getMarketFeeAdvanceBalance(String(responseRow.traderLicenceId));
-    const feeDue = Number(responseRow.marketFeeAmount ?? 0) || 0;
+  const feeDue = Number(responseRow.marketFeeAmount ?? 0) || 0;
+  const feeRounded = applyInvoiceNearestRupeeRounding(feeDue).finalAmount;
+  const entryDate = String(responseRow.transactionDate).slice(0, 10);
 
+  if (!receiptRow) {
     const [licence] = await db
       .select()
       .from(traderLicences)
@@ -59,7 +123,6 @@ export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
         ? String(responseRow.traderFirmNameSnapshot).trim()
         : null;
 
-    const feeRounded = applyInvoiceNearestRupeeRounding(feeDue).finalAmount;
     const created = await createIomsReceipt({
       yardId: responseRow.yardId,
       revenueHead: "MarketFee",
@@ -73,44 +136,29 @@ export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
       sourceRecordId: responseRow.id,
       unifiedEntityId: unifiedEntityIdFromTrackA(responseRow.traderLicenceId),
       createdBy: args.createdBy,
-      paymentDateYmd: String(responseRow.transactionDate).slice(0, 10),
+      paymentDateYmd: entryDate,
     });
 
     const [createdRow] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, created.id)).limit(1);
     receiptRow = createdRow ?? null;
-
-    if (feeRounded > 0 && advBal >= feeRounded - 0.01 && receiptRow?.id) {
-      const now = new Date().toISOString();
-      const mfaRef = await allocateMfaShortRef(String(responseRow.yardId));
-      await db.insert(marketFeeLedger).values({
-        id: nanoid(),
-        traderLicenceId: String(responseRow.traderLicenceId),
-        yardId: String(responseRow.yardId),
-        entryDate: String(responseRow.transactionDate).slice(0, 10),
-        entryType: "Adjustment",
-        amountInr: roundInr2(-feeRounded),
-        receiptId: receiptRow.id,
-        sourceModule: "M-04",
-        sourceRecordId: buildMfaSourceRecordId(mfaRef, String(responseRow.id)),
-        createdBy: args.createdBy,
-        createdAt: now,
-      });
-      await db
-        .update(iomsReceipts)
-        .set({
-          status: "Paid",
-          gatewayRef: "AdvanceAdjust",
-          narration: "Amount adjusted against Individual Deposit (Market Fee).",
-        })
-        .where(eq(iomsReceipts.id, receiptRow.id));
-      const [paidRow] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, receiptRow.id)).limit(1);
-      receiptRow = paidRow ?? receiptRow;
-    } else if (receiptRow?.id) {
-      await db.update(iomsReceipts).set({ status: "Paid" }).where(eq(iomsReceipts.id, receiptRow.id));
-    }
   }
 
   if (receiptRow?.id) {
+    const adjusted = await applyAdvanceAdjustmentIfNeeded({
+      purchaseId: String(responseRow.id),
+      traderLicenceId: String(responseRow.traderLicenceId),
+      yardId: String(responseRow.yardId),
+      entryDate,
+      feeRounded,
+      receiptId: receiptRow.id,
+      createdBy: args.createdBy,
+    });
+    if (!adjusted && String(receiptRow.status) !== "Paid") {
+      await db.update(iomsReceipts).set({ status: "Paid" }).where(eq(iomsReceipts.id, receiptRow.id));
+    }
+    const [fresh] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, receiptRow.id)).limit(1);
+    receiptRow = fresh ?? receiptRow;
+
     await db
       .update(purchaseTransactions)
       .set({ receiptId: receiptRow.id })

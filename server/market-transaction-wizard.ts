@@ -405,6 +405,17 @@ export async function finalizeMarketTransaction(args: {
         code: "MKT_TX_ADVANCE_NO_LICENCE",
       });
     }
+    const payerLic =
+      (await resolveLicence(canonicalPayerLicenceId))?.licence ??
+      (
+        await db.select().from(traderLicences).where(eq(traderLicences.id, canonicalPayerLicenceId)).limit(1)
+      )[0];
+    if (String(payerLic?.status ?? "").trim().toLowerCase() !== "active") {
+      throw Object.assign(
+        new Error("Advance deposit is only available for traders with a valid (Active) licence"),
+        { code: "MKT_TX_ADVANCE_LICENCE_INVALID" },
+      );
+    }
     const bal = await getMarketFeeAdvanceBalance(canonicalPayerLicenceId);
     if (bal < totalPayable - 0.01) {
       throw Object.assign(new Error(`Insufficient advance balance (${bal.toFixed(2)})`), {

@@ -33,7 +33,7 @@ export type MfrBreakdown = {
   againstDepositShortRef?: string | null;
 };
 
-const MFA_SOURCE_RE = /^MFA\/(\d{4})::(.+)$/i;
+const MFA_SOURCE_RE = /^MFA\/(\d+)::(.+)$/i;
 
 export function roundInr2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;

@@ -1155,17 +1155,57 @@ export function registerMarketIomsRoutes(app: Express) {
       if (!scopeDep.ok) return sendApiError(res, scopeDep.status, scopeDep.code, scopeDep.message);
 
       const sourceRecordId = `market_advance_deposit:${traderLicenceId}:${clientRequestId}`;
+      const createdBy = req.user?.id ?? "system";
+      const depositAmt = roundInr2(amount);
+
+      const ensureDepositLedger = async (
+        receiptId: string,
+        yardId: string,
+        entryDate: string,
+        amountForLedger: number,
+      ) => {
+        const [ledgerExisting] = await db
+          .select()
+          .from(marketFeeLedger)
+          .where(eq(marketFeeLedger.receiptId, receiptId))
+          .limit(1);
+        if (ledgerExisting) return ledgerExisting.id;
+        const entryId = nanoid();
+        await db.insert(marketFeeLedger).values({
+          id: entryId,
+          traderLicenceId,
+          yardId,
+          entryDate,
+          entryType: "Deposit",
+          amountInr: roundInr2(amountForLedger),
+          receiptId,
+          sourceModule: "M-04",
+          sourceRecordId: receiptId,
+          createdBy,
+          createdAt: new Date().toISOString(),
+        });
+        return entryId;
+      };
+
       const [existing] = await db
         .select()
         .from(iomsReceipts)
         .where(and(eq(iomsReceipts.sourceModule, "M-04"), eq(iomsReceipts.sourceRecordId, sourceRecordId)))
         .limit(1);
       if (existing) {
-        const [ledgerExisting] = await db
-          .select()
-          .from(marketFeeLedger)
-          .where(eq(marketFeeLedger.receiptId, existing.id))
-          .limit(1);
+        if (String(existing.status) !== "Paid") {
+          await db
+            .update(iomsReceipts)
+            .set({ status: "Paid", gatewayRef: existing.gatewayRef || utrNo || "Manual" })
+            .where(eq(iomsReceipts.id, existing.id));
+        }
+        const existingAmt = roundInr2(Number(existing.totalAmount ?? existing.amount ?? depositAmt));
+        const ledgerEntryId = await ensureDepositLedger(
+          existing.id,
+          existing.yardId,
+          String(existing.createdAt ?? "").slice(0, 10) || new Date().toISOString().slice(0, 10),
+          existingAmt,
+        );
         const balance = await getMarketFeeAdvanceBalance(traderLicenceId);
         return res.status(200).json({
           ok: true,
@@ -1173,19 +1213,18 @@ export function registerMarketIomsRoutes(app: Express) {
           receiptId: existing.id,
           receiptNo: existing.receiptNo,
           transactionRef: shortHeadSeqFromReceiptNo(existing.receiptNo),
-          ledgerEntryId: ledgerExisting?.id ?? null,
+          ledgerEntryId,
           newBalance: balance,
         });
       }
 
-      const createdBy = req.user?.id ?? "system";
       const receipt = await createIomsReceipt({
         yardId: lic.yardId,
         revenueHead: MARKET_FEE_ADVANCE_DEPOSIT_HEAD,
         payerName: lic.firmName ?? traderLicenceId,
         payerType: "TraderLicence",
         payerRefId: traderLicenceId,
-        amount: roundInr2(amount),
+        amount: depositAmt,
         paymentMode,
         sourceModule: "M-04",
         sourceRecordId,
@@ -1198,24 +1237,13 @@ export function registerMarketIomsRoutes(app: Express) {
         narration: remarks || null,
       });
 
-      // Phase-1: counter deposit is considered paid immediately.
-      await db.update(iomsReceipts).set({ status: "Paid", gatewayRef: utrNo || "Manual" }).where(eq(iomsReceipts.id, receipt.id));
-
       const now = new Date().toISOString();
-      const entryId = nanoid();
-      await db.insert(marketFeeLedger).values({
-        id: entryId,
-        traderLicenceId,
-        yardId: lic.yardId,
-        entryDate: now.slice(0, 10),
-        entryType: "Deposit",
-        amountInr: roundInr2(amount),
-        receiptId: receipt.id,
-        sourceModule: "M-04",
-        sourceRecordId: receipt.id,
-        createdBy,
-        createdAt: now,
-      });
+      const entryId = await ensureDepositLedger(receipt.id, lic.yardId, now.slice(0, 10), depositAmt);
+      // Mark Paid only after ledger credit so a failed ledger insert leaves Pending (retryable).
+      await db
+        .update(iomsReceipts)
+        .set({ status: "Paid", gatewayRef: utrNo || "Manual" })
+        .where(eq(iomsReceipts.id, receipt.id));
 
       const balance = await getMarketFeeAdvanceBalance(traderLicenceId);
       res.status(201).json({
@@ -1268,17 +1296,51 @@ export function registerMarketIomsRoutes(app: Express) {
       if (!scopeRef.ok) return sendApiError(res, scopeRef.status, scopeRef.code, scopeRef.message);
 
       const sourceRecordId = `market_advance_refund:${traderLicenceId}:${clientRequestId}`;
+      const createdBy = req.user?.id ?? "system";
+      const refundAmt = roundInr2(amount);
+
+      const ensureRefundLedger = async (
+        receiptId: string,
+        yardId: string,
+        entryDate: string,
+        amountForLedger: number,
+      ) => {
+        const [ledgerExisting] = await db
+          .select()
+          .from(marketFeeLedger)
+          .where(eq(marketFeeLedger.receiptId, receiptId))
+          .limit(1);
+        if (ledgerExisting) return ledgerExisting.id;
+        const entryId = nanoid();
+        await db.insert(marketFeeLedger).values({
+          id: entryId,
+          traderLicenceId,
+          yardId,
+          entryDate,
+          entryType: "Refund",
+          amountInr: roundInr2(-Math.abs(amountForLedger)),
+          receiptId,
+          sourceModule: "M-04",
+          sourceRecordId: receiptId,
+          createdBy,
+          createdAt: new Date().toISOString(),
+        });
+        return entryId;
+      };
+
       const [existing] = await db
         .select()
         .from(iomsReceipts)
         .where(and(eq(iomsReceipts.sourceModule, "M-04"), eq(iomsReceipts.sourceRecordId, sourceRecordId)))
         .limit(1);
       if (existing) {
-        const [ledgerExisting] = await db
-          .select()
-          .from(marketFeeLedger)
-          .where(eq(marketFeeLedger.receiptId, existing.id))
-          .limit(1);
+        const existingAmt = roundInr2(Number(existing.totalAmount ?? existing.amount ?? refundAmt));
+        const ledgerEntryId = await ensureRefundLedger(
+          existing.id,
+          existing.yardId,
+          String(existing.createdAt ?? "").slice(0, 10) || new Date().toISOString().slice(0, 10),
+          existingAmt,
+        );
         const newBal = await getMarketFeeAdvanceBalance(traderLicenceId);
         return res.status(200).json({
           ok: true,
@@ -1286,14 +1348,13 @@ export function registerMarketIomsRoutes(app: Express) {
           receiptId: existing.id,
           receiptNo: existing.receiptNo,
           transactionRef: shortHeadSeqFromReceiptNo(existing.receiptNo),
-          ledgerEntryId: ledgerExisting?.id ?? null,
+          ledgerEntryId,
           newBalance: newBal,
         });
       }
 
       const summary = await getMarketFeeAdvanceSummary(traderLicenceId);
       const bal = summary.available;
-      const refundAmt = roundInr2(amount);
       if (bal < refundAmt - 0.01) {
         return sendApiError(res, 400, "MKT_ADV_REFUND_TOO_MUCH", "Refund amount exceeds unadjusted advance balance", {
           balance: bal,
@@ -1335,7 +1396,6 @@ export function registerMarketIomsRoutes(app: Express) {
         againstDepositShortRef,
       });
 
-      const createdBy = req.user?.id ?? "system";
       const receipt = await createIomsReceipt({
         yardId: lic.yardId,
         revenueHead: MARKET_FEE_ADVANCE_REFUND_HEAD,
@@ -1354,26 +1414,26 @@ export function registerMarketIomsRoutes(app: Express) {
         gatewayRef: utrNo || "RefundOut",
         m03BreakdownJson,
       });
+
+      // Re-check after receipt create to shrink race window before ledger debit.
+      const balAfterCreate = await getMarketFeeAdvanceBalance(traderLicenceId);
+      if (balAfterCreate < refundAmt - 0.01) {
+        await db
+          .update(iomsReceipts)
+          .set({ status: "Failed", gatewayRef: "RefundAbortedInsufficient" })
+          .where(eq(iomsReceipts.id, receipt.id));
+        return sendApiError(res, 400, "MKT_ADV_REFUND_TOO_MUCH", "Refund amount exceeds unadjusted advance balance", {
+          balance: balAfterCreate,
+          available: balAfterCreate,
+        });
+      }
+
+      const now = new Date().toISOString();
+      const entryId = await ensureRefundLedger(receipt.id, lic.yardId, now.slice(0, 10), refundAmt);
       await db
         .update(iomsReceipts)
         .set({ status: "Reversed", gatewayRef: utrNo || "RefundOut" })
         .where(eq(iomsReceipts.id, receipt.id));
-
-      const now = new Date().toISOString();
-      const entryId = nanoid();
-      await db.insert(marketFeeLedger).values({
-        id: entryId,
-        traderLicenceId,
-        yardId: lic.yardId,
-        entryDate: now.slice(0, 10),
-        entryType: "Refund",
-        amountInr: roundInr2(-refundAmt),
-        receiptId: receipt.id,
-        sourceModule: "M-04",
-        sourceRecordId: receipt.id,
-        createdBy,
-        createdAt: now,
-      });
 
       const newBal = await getMarketFeeAdvanceBalance(traderLicenceId);
       res.status(201).json({
