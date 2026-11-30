@@ -58,6 +58,7 @@ export function revenueHeadForLedgerName(name: string): string {
   if (n.includes("license") || n.includes("licence") || n.includes("godown registration")) return "LicenceFee";
   if (n.includes("security deposit (market fee)") && n.includes("refund")) return "CaseESecurityDepositRefund";
   if (n.includes("security deposit (market fee)")) return "CaseESecurityDeposit";
+  if (n.includes("individual deposit (market fee)")) return "MarketFeeAdvanceDeposit";
   if (n.includes("security deposit") || n.includes("individual deposit")) return "SecurityDeposit";
   if (n === "cgst" || n === "sgst") return "GSTInvoice";
   return "Miscellaneous";
@@ -84,6 +85,12 @@ export const STANDARD_REVENUE_HEADS = [
   "CaseESecurityDeposit",
   /** Case E Check Post exit SD refund series (GAPLMB/CP-…/SDRF/NNNN). */
   "CaseESecurityDepositRefund",
+  /** M-04 advance deposit held as Individual Deposit (Market Fee) — GAPLMB/…/MFD/NNNN. */
+  "MarketFeeAdvanceDeposit",
+  /** M-04 advance refund payout — GAPLMB/…/MFR/NNNN. */
+  "MarketFeeAdvanceRefund",
+  /** M-04 advance→Market Fee adjustment voucher series (display MFA/NNNN). */
+  "MarketFeeAdvanceAdjustment",
   "Miscellaneous",
   /** Multi-head consolidated manual receipt series (GAPLMB/…/CONS/NNNN). */
   "Consolidated",
@@ -115,6 +122,9 @@ export function abbreviateReceiptHeadCode(ledgerOrHead: string): string {
       SecurityDepositRefund: "SECREF",
       CaseESecurityDeposit: "SDEP",
       CaseESecurityDepositRefund: "SDRF",
+      MarketFeeAdvanceDeposit: "MFD",
+      MarketFeeAdvanceRefund: "MFR",
+      MarketFeeAdvanceAdjustment: "MFA",
       Miscellaneous: "MISC",
       Consolidated: "CONS",
     };

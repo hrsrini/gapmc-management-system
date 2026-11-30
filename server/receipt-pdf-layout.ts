@@ -46,7 +46,8 @@ const COPY_BADGE_SIZE = 9;
 const CHEQUE_REALISATION_NOTE =
   "Note: Payment by cheque is subject to successful realisation of the cheque.";
 
-function receiptPaymentNote(revenueHead: string): string {
+function receiptPaymentNote(revenueHead: string, override?: string | null): string {
+  if (override?.trim()) return override.trim();
   if (revenueHead === "MarketFee") {
     return `Note: 1. This receipt is proof of Market Fee payment. 2. Payment by cheque is subject to successful realisation of the cheque.`;
   }
@@ -126,8 +127,10 @@ function drawReceivedFromLine(
   x: number,
   y: number,
   width: number,
+  payerLineCaption?: string | null,
 ): number {
-  const prefix = "Received with thanks From : ";
+  const caption = String(payerLineCaption ?? "").trim() || "Received with thanks From";
+  const prefix = `${caption} : `;
   doc.font("Helvetica").fontSize(8.5);
   const prefixW = doc.widthOfString(prefix);
   const name = pdfSafeText(payerDisplayName);
@@ -319,7 +322,7 @@ export function drawGaplmbReceiptSlip(
     doc.font("Helvetica").fontSize(8);
     doc.text(
       pdfSafeText(
-        `Receipt No : ${ctx.receiptNo}    Date : ${ctx.dateLabel}    Page ${pageIndex} of ${pageCount}`,
+        `${ctx.receiptNoCaption ?? "Receipt No"} : ${ctx.receiptNo}    Date : ${ctx.dateLabel}    Page ${pageIndex} of ${pageCount}`,
       ),
       innerX,
       cy,
@@ -363,7 +366,7 @@ export function drawGaplmbReceiptSlip(
     const rightW = innerW * 0.52;
     doc.font("Helvetica").fontSize(8.5);
 
-    doc.text(pdfSafeText(`Receipt No : ${ctx.receiptNo}`), innerX, cy, {
+    doc.text(pdfSafeText(`${ctx.receiptNoCaption ?? "Receipt No"} : ${ctx.receiptNo}`), innerX, cy, {
       width: halfW,
       align: "left",
       lineBreak: false,
@@ -375,7 +378,15 @@ export function drawGaplmbReceiptSlip(
     });
     cy += 11;
 
-    cy = drawReceivedFromLine(doc, ctx.payerDisplayName, ctx.partyIdLine, innerX, cy, innerW);
+    cy = drawReceivedFromLine(
+      doc,
+      ctx.payerDisplayName,
+      ctx.partyIdLine,
+      innerX,
+      cy,
+      innerW,
+      ctx.payerLineCaption,
+    );
 
     if (ctx.newPartyAddressLine?.trim()) {
       cy = advanceAfterWrappedText(doc, ctx.newPartyAddressLine.trim(), innerX, cy, innerW, 2);
@@ -441,7 +452,14 @@ export function drawGaplmbReceiptSlip(
     footerY = Math.max(footerY, cy + 4);
 
     doc.font("Helvetica").fontSize(7);
-    footerY = advanceAfterWrappedText(doc, receiptPaymentNote(ctx.revenueHead), innerX, footerY, innerW * 0.58, 3);
+    footerY = advanceAfterWrappedText(
+      doc,
+      receiptPaymentNote(ctx.revenueHead, ctx.paymentNoteOverride),
+      innerX,
+      footerY,
+      innerW * 0.58,
+      3,
+    );
 
     if (opts.qrPng && opts.verifyUrl) {
       try {
@@ -670,7 +688,7 @@ export function drawGaplmbReceiptPaginatedCopy(
     doc.font("Helvetica").fontSize(8);
     doc.text(
       pdfSafeText(
-        `Receipt No : ${ctx.receiptNo}    Date : ${ctx.dateLabel}    Page ${pageNo} of ${totalPages}` +
+        `${ctx.receiptNoCaption ?? "Receipt No"} : ${ctx.receiptNo}    Date : ${ctx.dateLabel}    Page ${pageNo} of ${totalPages}` +
           (copyCount > 1 ? `    (${opts.copyLabel ?? `Copy ${copyIndex}`})` : ""),
       ),
       left,
@@ -766,7 +784,14 @@ export function drawGaplmbReceiptPaginatedCopy(
     const usernameY = slipBottom - USERNAME_LINE_H;
     let footerY = startY + 8;
     doc.font("Helvetica").fontSize(7);
-    footerY = advanceAfterWrappedText(doc, receiptPaymentNote(ctx.revenueHead), innerX, footerY, innerW * 0.58, 3);
+    footerY = advanceAfterWrappedText(
+      doc,
+      receiptPaymentNote(ctx.revenueHead, ctx.paymentNoteOverride),
+      innerX,
+      footerY,
+      innerW * 0.58,
+      3,
+    );
     if (opts.qrPng && opts.verifyUrl) {
       try {
         doc.image(opts.qrPng, innerX, footerY, { width: QR_SIZE, height: QR_SIZE });
@@ -866,7 +891,7 @@ export function drawGaplmbReceiptPaginatedCopy(
       }
 
       doc.font("Helvetica").fontSize(8.5);
-      doc.text(pdfSafeText(`Receipt No : ${ctx.receiptNo}`), innerX, cy, {
+      doc.text(pdfSafeText(`${ctx.receiptNoCaption ?? "Receipt No"} : ${ctx.receiptNo}`), innerX, cy, {
         width: innerW * 0.52,
         align: "left",
         lineBreak: false,
@@ -877,7 +902,15 @@ export function drawGaplmbReceiptPaginatedCopy(
         lineBreak: false,
       });
       cy += 11;
-      cy = drawReceivedFromLine(doc, ctx.payerDisplayName, ctx.partyIdLine, innerX, cy, innerW);
+      cy = drawReceivedFromLine(
+        doc,
+        ctx.payerDisplayName,
+        ctx.partyIdLine,
+        innerX,
+        cy,
+        innerW,
+        ctx.payerLineCaption,
+      );
       if (ctx.newPartyAddressLine?.trim()) {
         cy = advanceAfterWrappedText(doc, ctx.newPartyAddressLine.trim(), innerX, cy, innerW, 2);
       }

@@ -1,6 +1,8 @@
 /**
  * M-04: Issue MarketFee receipt when a purchase transaction becomes effective (Approved).
  * Commodity counter entries use immediate submission — no DV/DA workflow.
+ * When advance covers the fee, posts Adjustment with MFA/NNNN and moves hold from
+ * Individual Deposit (Market Fee) to Market Fee.
  */
 import { and, eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
@@ -9,14 +11,12 @@ import { iomsReceipts, marketFeeLedger, purchaseTransactions, traderLicences } f
 import { createIomsReceipt } from "./routes-receipts-ioms";
 import { unifiedEntityIdFromTrackA } from "@shared/unified-entity-id";
 import { applyInvoiceNearestRupeeRounding } from "@shared/invoice-rounding";
-
-async function getMarketFeeAdvanceBalance(traderLicenceId: string): Promise<number> {
-  const rows = await db
-    .select({ amountInr: marketFeeLedger.amountInr })
-    .from(marketFeeLedger)
-    .where(eq(marketFeeLedger.traderLicenceId, traderLicenceId));
-  return Math.round(rows.reduce((s, r) => s + Number(r.amountInr ?? 0), 0) * 100) / 100;
-}
+import {
+  allocateMfaShortRef,
+  buildMfaSourceRecordId,
+  getMarketFeeAdvanceBalance,
+  roundInr2,
+} from "./market-fee-advance-ledger";
 
 export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
   purchaseId: string;
@@ -81,22 +81,27 @@ export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
 
     if (feeRounded > 0 && advBal >= feeRounded - 0.01 && receiptRow?.id) {
       const now = new Date().toISOString();
+      const mfaRef = await allocateMfaShortRef(String(responseRow.yardId));
       await db.insert(marketFeeLedger).values({
         id: nanoid(),
         traderLicenceId: String(responseRow.traderLicenceId),
         yardId: String(responseRow.yardId),
         entryDate: String(responseRow.transactionDate).slice(0, 10),
         entryType: "Adjustment",
-        amountInr: Number((-feeRounded).toFixed(2)),
+        amountInr: roundInr2(-feeRounded),
         receiptId: receiptRow.id,
         sourceModule: "M-04",
-        sourceRecordId: String(responseRow.id),
+        sourceRecordId: buildMfaSourceRecordId(mfaRef, String(responseRow.id)),
         createdBy: args.createdBy,
         createdAt: now,
       });
       await db
         .update(iomsReceipts)
-        .set({ status: "Paid", gatewayRef: "AdvanceAdjust" })
+        .set({
+          status: "Paid",
+          gatewayRef: "AdvanceAdjust",
+          narration: "Amount adjusted against Individual Deposit (Market Fee).",
+        })
         .where(eq(iomsReceipts.id, receiptRow.id));
       const [paidRow] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, receiptRow.id)).limit(1);
       receiptRow = paidRow ?? receiptRow;

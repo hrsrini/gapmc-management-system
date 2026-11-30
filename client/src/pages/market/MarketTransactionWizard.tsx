@@ -17,6 +17,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { readApiErrorEnvelope } from "@/lib/queryClient";
 import { formatInr } from "@/lib/formatInr";
+import { formatInrPdf } from "@shared/format-inr";
 import { downloadIomsReceiptPdf } from "@/lib/downloadIomsReceiptPdf";
 import { parseIndianMobile10Digits } from "@shared/india-validation";
 import {
@@ -462,6 +463,73 @@ export default function MarketTransactionWizard() {
   const showLockedTraderCard =
     traderLockedFromLicencePage && Boolean(traderLicenceId.trim());
 
+  /** Fee payer licence used for Advance Deposit (Case D may charge the receiver). */
+  const advancePayerLicenceId = useMemo(() => {
+    if (meta.usesSecurityDeposit) return "";
+    if (caseType === "D" && feePayer === "Receiver") return receiverTraderLicenceId.trim();
+    if (meta.requiresTraderLicence || traderLicenceId.trim()) return traderLicenceId.trim();
+    return "";
+  }, [
+    meta.usesSecurityDeposit,
+    meta.requiresTraderLicence,
+    caseType,
+    feePayer,
+    receiverTraderLicenceId,
+    traderLicenceId,
+  ]);
+
+  const { data: advancePayerLicence } = useQuery<{
+    id: string;
+    status?: string | null;
+    licenceNo?: string | null;
+    firmName?: string | null;
+  }>({
+    queryKey: ["/api/ioms/traders/licences", advancePayerLicenceId, "advance-payer"],
+    queryFn: async () => {
+      const res = await fetch(`/api/ioms/traders/licences/${encodeURIComponent(advancePayerLicenceId)}`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed to load trader licence");
+      return res.json();
+    },
+    enabled: Boolean(advancePayerLicenceId) && !meta.usesSecurityDeposit,
+  });
+
+  const advanceLicenceValid =
+    String(advancePayerLicence?.status ?? "").trim().toLowerCase() === "active";
+
+  const { data: advanceLedger, isLoading: advanceLedgerLoading } = useQuery<{
+    balance: number;
+    available?: number;
+  }>({
+    queryKey: ["/api/ioms/market/advance-ledger", advancePayerLicenceId],
+    queryFn: async () => {
+      const u = new URL("/api/ioms/market/advance-ledger", window.location.origin);
+      u.searchParams.set("traderLicenceId", advancePayerLicenceId);
+      const res = await fetch(u.pathname + u.search, { credentials: "include" });
+      if (!res.ok) {
+        const { message } = await readApiErrorEnvelope(res);
+        throw new Error(message || "Failed to load advance balance");
+      }
+      return res.json();
+    },
+    enabled: Boolean(advancePayerLicenceId) && advanceLicenceValid && !meta.usesSecurityDeposit,
+  });
+
+  const advanceAvailable = Number(advanceLedger?.available ?? advanceLedger?.balance ?? 0) || 0;
+  const canOfferAdvanceDeposit =
+    !meta.usesSecurityDeposit && Boolean(advancePayerLicenceId) && advanceLicenceValid;
+  const advanceBalanceLabel = formatInrPdf(advanceAvailable, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+  useEffect(() => {
+    if (paymentMode === "AdvanceDeposit" && !canOfferAdvanceDeposit) {
+      setPaymentMode("Cash");
+    }
+  }, [paymentMode, canOfferAdvanceDeposit]);
+
   const payload = useMemo(
     () =>
       buildPayload({
@@ -612,6 +680,19 @@ export default function MarketTransactionWizard() {
       }
       if (paymentMode === "Online" && !utrNo.trim()) {
         throw new Error("UTR / reference is required for online payment.");
+      }
+      if (paymentMode === "AdvanceDeposit") {
+        if (!canOfferAdvanceDeposit) {
+          throw new Error("Advance deposit is only available for traders with a valid (Active) licence.");
+        }
+        if (!calculation) {
+          throw new Error("Could not determine totals. Go back and review commodity lines.");
+        }
+        if (advanceAvailable < Number(calculation.totalPayable) - 0.01) {
+          throw new Error(
+            `Insufficient Individual Deposit (Market Fee) balance (${advanceBalanceLabel}). Available must cover ${formatInr(calculation.totalPayable)}.`,
+          );
+        }
       }
       if (!calculation) {
         throw new Error("Could not determine totals. Go back and review commodity lines.");
@@ -1329,16 +1410,48 @@ export default function MarketTransactionWizard() {
               <div className="space-y-1">
                 <Label>Payment mode</Label>
                 <Select value={paymentMode} onValueChange={setPaymentMode}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger>
+                    <SelectValue>
+                      {paymentMode === "AdvanceDeposit" ? (
+                        <span className="truncate">
+                          Advance deposit{" "}
+                          <span className="font-semibold text-red-600">Individual Deposit (Market Fee)</span>{" "}
+                          <span className="font-semibold text-emerald-600">[ {advanceBalanceLabel} ]</span>
+                        </span>
+                      ) : paymentMode === "Online" ? (
+                        "Online (UTR)"
+                      ) : (
+                        paymentMode
+                      )}
+                    </SelectValue>
+                  </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="Cash">Cash</SelectItem>
                     <SelectItem value="Cheque">Cheque</SelectItem>
                     <SelectItem value="Online">Online (UTR)</SelectItem>
-                    {!meta.usesSecurityDeposit ? (
-                      <SelectItem value="AdvanceDeposit">Advance deposit</SelectItem>
+                    {canOfferAdvanceDeposit ? (
+                      <SelectItem value="AdvanceDeposit">
+                        <span>
+                          Advance deposit{" "}
+                          <span className="font-semibold text-red-600">Individual Deposit (Market Fee)</span>{" "}
+                          <span className="font-semibold text-emerald-600">
+                            [ {advanceLedgerLoading ? "…" : advanceBalanceLabel} ]
+                          </span>
+                        </span>
+                      </SelectItem>
                     ) : null}
                   </SelectContent>
                 </Select>
+                {!meta.usesSecurityDeposit && advancePayerLicenceId && !advanceLicenceValid ? (
+                  <p className="text-xs text-muted-foreground">
+                    Advance deposit is available only for traders with a valid (Active) licence.
+                  </p>
+                ) : null}
+                {!meta.usesSecurityDeposit && !advancePayerLicenceId ? (
+                  <p className="text-xs text-muted-foreground">
+                    Select a trader with a valid licence to pay from Individual Deposit (Market Fee).
+                  </p>
+                ) : null}
               </div>
               {paymentMode === "Cheque" && (
                 <>
@@ -1350,6 +1463,35 @@ export default function MarketTransactionWizard() {
               {paymentMode === "Online" && (
                 <div className="space-y-1"><Label>UTR / reference</Label><Input value={utrNo} onChange={(e) => setUtrNo(e.target.value)} /></div>
               )}
+              {paymentMode === "AdvanceDeposit" && (
+                <div className="rounded-md border border-emerald-200 bg-emerald-50/60 dark:bg-emerald-950/20 p-3 text-sm space-y-1">
+                  <p>
+                    Paying from{" "}
+                    <span className="font-semibold text-red-600">Individual Deposit (Market Fee)</span>
+                    {advancePayerLicence?.licenceNo ? (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        · Licence {advancePayerLicence.licenceNo}
+                      </span>
+                    ) : null}
+                  </p>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">Available balance</span>
+                    <span className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {advanceLedgerLoading ? "…" : advanceBalanceLabel}
+                    </span>
+                  </div>
+                  {calculation && advanceAvailable < Number(calculation.totalPayable) - 0.01 ? (
+                    <p className="text-xs text-destructive">
+                      Insufficient balance for this transaction ({formatInr(calculation.totalPayable)} due).
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      On submit, {formatInr(calculation?.totalPayable ?? 0)} will be adjusted against this deposit.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="rounded-md border bg-muted/30 p-3 text-sm space-y-1">
                 <div className="flex justify-between gap-4">
                   <span className="text-muted-foreground">Paid amount</span>
@@ -1360,7 +1502,13 @@ export default function MarketTransactionWizard() {
               {transactionNo && <p className="text-sm font-mono text-muted-foreground">Txn: {transactionNo}</p>}
               <Button
                 className="w-full bg-[#0D6EFD] hover:bg-[#0b5ed7]"
-                disabled={finalizeMutation.isPending || !calculation}
+                disabled={
+                  finalizeMutation.isPending ||
+                  !calculation ||
+                  (paymentMode === "AdvanceDeposit" &&
+                    (advanceLedgerLoading ||
+                      advanceAvailable < Number(calculation?.totalPayable ?? 0) - 0.01))
+                }
                 onClick={() => finalizeMutation.mutate()}
               >
                 {finalizeMutation.isPending

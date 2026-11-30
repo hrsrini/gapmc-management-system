@@ -54,7 +54,11 @@ import {
 } from "./market-fee-resolve";
 import { resolvePurchaseTransactionTraderRef, tradersRefEquivalent } from "./market-purchase-trader-resolve";
 import { generateNextPurchaseTransactionNo, persistAllocatedTransactionNoIfMissing, ensurePurchaseTransactionNoForRow } from "./market-purchase-transaction-no";
-import { buildMarketReturnPdf } from "./market-return-pdf";
+import {
+  buildMarketReturnPdf,
+  formatLicenceNoWithClass,
+  type MarketReturnPurchaseSplit,
+} from "./market-return-pdf";
 import { assertTraderLicenceAccessibleInUserScope } from "./trader-licence-market-scope";
 import { registerMarketTransactionWizardRoutes } from "./market-transaction-wizard-routes";
 import { issueMarketFeeReceiptForPurchaseTransaction } from "./market-purchase-receipt-issue";
@@ -289,16 +293,17 @@ export function registerMarketIomsRoutes(app: Express) {
   }
 
   async function allocateMarketReturnAckRef(params: { yardId: string; period: string }): Promise<string> {
-    // SRS example: GAPLMB/MG/2026/01/E1234/00001
-    // Implemented format (yard code-based): GAPLMB/{YARD_CODE}/{YYYY}/{MM}/E/{NNNNN}
+    // Board format: GAPLMB/{LOC}/{FY}/{NNNNN} — FY Apr–Mar; serial resets each FY (5 digits).
     const { yardId, period } = params;
-    const [yStr, mStr] = period.split("-");
-    const year = parseInt(yStr, 10);
-    const mm = mStr;
+    const { financialYearFromIsoTransactionDate } = await import("./market-purchase-transaction-no");
+    const periodDay = /^\d{4}-\d{2}$/.test(period) ? `${period}-15` : new Date().toISOString().slice(0, 10);
+    const fy = financialYearFromIsoTransactionDate(periodDay);
+    // Sequence key: FY start calendar year (2026 for 2026-27) so Jan–Mar continue prior FY.
+    const fyStartYear = parseInt(fy.split("-")[0] ?? "", 10);
+    const year = Number.isFinite(fyStartYear) ? fyStartYear : new Date().getFullYear();
     const [yard] = await db.select({ code: yards.code }).from(yards).where(eq(yards.id, yardId)).limit(1);
     const yardCode = (yard?.code ?? yardId).replace(/[^\w-]+/g, "").toUpperCase();
 
-    // Atomic increment per yard+year.
     const existing = await db
       .select()
       .from(marketReturnAckSequence)
@@ -318,7 +323,7 @@ export function registerMarketIomsRoutes(app: Express) {
       .limit(1);
     const n = row?.lastSeq ?? 1;
     const seq = String(n).padStart(5, "0");
-    return `GAPLMB/${yardCode}/${year}/${mm}/E/${seq}`;
+    return `GAPLMB/${yardCode}/${fy}/${seq}`;
   }
 
   function monthToExclusiveEnd(periodYm: string): string {
@@ -1011,16 +1016,20 @@ export function registerMarketIomsRoutes(app: Express) {
   });
 
   // ----- Market fee advance ledger (US-M04-004) -----
-  async function getMarketFeeAdvanceBalance(traderLicenceId: string): Promise<number> {
-    const rows = await db
-      .select({ sumAmt: sql<number>`coalesce(sum(${marketFeeLedger.amountInr}), 0)` })
-      .from(marketFeeLedger)
-      .where(eq(marketFeeLedger.traderLicenceId, traderLicenceId));
-    return Number(rows?.[0]?.sumAmt ?? 0) || 0;
-  }
-
   app.get("/api/ioms/market/advance-ledger", async (req, res) => {
     try {
+      const {
+        getMarketFeeAdvanceSummary,
+        listMarketFeeAdvanceEntriesAsc,
+        parseMfaSourceRecordId,
+        purchaseIdFromAdjustmentSource,
+        parseMfrBreakdown,
+        shortHeadSeqFromReceiptNo,
+        tallyHeadLabelForEntry,
+        roundInr2,
+        INDIVIDUAL_DEPOSIT_MF_LABEL,
+      } = await import("./market-fee-advance-ledger");
+
       const traderLicenceId = String(req.query.traderLicenceId ?? "").trim();
       if (!traderLicenceId) return sendApiError(res, 400, "MKT_ADV_FIELDS", "traderLicenceId is required");
 
@@ -1029,17 +1038,79 @@ export function registerMarketIomsRoutes(app: Express) {
       const scopeAdv = await assertTraderLicenceAccessibleInUserScope(db, req, lic);
       if (!scopeAdv.ok) return sendApiError(res, scopeAdv.status, scopeAdv.code, scopeAdv.message);
 
-      const entries = await db
-        .select()
-        .from(marketFeeLedger)
-        .where(eq(marketFeeLedger.traderLicenceId, traderLicenceId))
-        .orderBy(desc(marketFeeLedger.createdAt));
-      const balance = entries.reduce((s, e) => s + (Number(e.amountInr ?? 0) || 0), 0);
+      const chronological = await listMarketFeeAdvanceEntriesAsc(traderLicenceId);
+      const receiptIds = chronological.map((e) => e.receiptId).filter((id): id is string => Boolean(id));
+      const receiptById = new Map<string, { id: string; receiptNo: string; paymentMode: string | null; m03BreakdownJson: string | null }>();
+      if (receiptIds.length > 0) {
+        const recs = await db
+          .select({
+            id: iomsReceipts.id,
+            receiptNo: iomsReceipts.receiptNo,
+            paymentMode: iomsReceipts.paymentMode,
+            m03BreakdownJson: iomsReceipts.m03BreakdownJson,
+          })
+          .from(iomsReceipts)
+          .where(inArray(iomsReceipts.id, receiptIds));
+        for (const r of recs) receiptById.set(r.id, r);
+      }
+
+      let running = 0;
+      const enrichedAsc = chronological.map((e) => {
+        const amt = Number(e.amountInr ?? 0) || 0;
+        running = roundInr2(running + amt);
+        const rec = e.receiptId ? receiptById.get(e.receiptId) : undefined;
+        const entryType = String(e.entryType ?? "");
+        let transactionRef = "";
+        let sourceLabel = String(e.sourceRecordId ?? "").trim() || "—";
+
+        if (entryType === "Deposit") {
+          transactionRef = shortHeadSeqFromReceiptNo(rec?.receiptNo) || "—";
+        } else if (entryType === "Refund") {
+          transactionRef = shortHeadSeqFromReceiptNo(rec?.receiptNo) || "—";
+          const br = parseMfrBreakdown(rec?.m03BreakdownJson);
+          if (br?.againstDepositShortRef) sourceLabel = `Against ${br.againstDepositShortRef}`;
+          else if (br?.againstDepositReceiptNo) {
+            sourceLabel = `Against ${shortHeadSeqFromReceiptNo(br.againstDepositReceiptNo)}`;
+          }
+        } else if (entryType === "Adjustment") {
+          const mfa = parseMfaSourceRecordId(e.sourceRecordId);
+          transactionRef = mfa?.mfaRef ?? "—";
+          sourceLabel = purchaseIdFromAdjustmentSource(e.sourceRecordId) || "—";
+        }
+
+        const debitInr = amt < 0 ? roundInr2(Math.abs(amt)) : null;
+        const creditInr = amt > 0 ? roundInr2(amt) : null;
+
+        return {
+          ...e,
+          amountInr: amt,
+          transactionRef,
+          tallyHeadLabel: tallyHeadLabelForEntry({
+            entryType,
+            paymentMode: rec?.paymentMode,
+          }),
+          debitInr,
+          creditInr,
+          balanceAfter: running,
+          receiptNo: rec?.receiptNo ?? null,
+          sourceLabel,
+          postingHead: INDIVIDUAL_DEPOSIT_MF_LABEL,
+        };
+      });
+
+      const entries = [...enrichedAsc].reverse();
+      const summary = await getMarketFeeAdvanceSummary(traderLicenceId);
+      const balance = summary.available;
       const cfg = await getMergedSystemConfig();
       const threshold = parseSystemConfigNumber(cfg, "market_fee_advance_min_threshold_inr");
       res.json({
         traderLicenceId,
-        balance: Math.round(balance * 100) / 100,
+        balance,
+        deposited: summary.deposited,
+        adjusted: summary.adjusted,
+        refunded: summary.refunded,
+        available: summary.available,
+        refundCount: summary.refundCount,
         belowThreshold: threshold > 0 ? balance < threshold : false,
         thresholdInr: threshold,
         entries,
@@ -1052,36 +1123,83 @@ export function registerMarketIomsRoutes(app: Express) {
 
   app.post("/api/ioms/market/advance-ledger/deposit", async (req, res) => {
     try {
+      const {
+        MARKET_FEE_ADVANCE_DEPOSIT_HEAD,
+        getMarketFeeAdvanceBalance,
+        shortHeadSeqFromReceiptNo,
+        roundInr2,
+        ensureMarketFeeAdvanceTallyMaps,
+      } = await import("./market-fee-advance-ledger");
+
       const body = req.body as Record<string, unknown>;
       const traderLicenceId = String(body.traderLicenceId ?? "").trim();
       const amount = Number(body.amountInr ?? NaN);
-      const paymentMode = String(body.paymentMode ?? "Cash").trim();
+      const paymentMode = String(body.paymentMode ?? "Cash").trim() || "Cash";
+      const clientRequestId = String(body.clientRequestId ?? "").trim();
+      const chequeNo = body.chequeNo != null ? String(body.chequeNo).trim() : "";
+      const bankName = body.bankName != null ? String(body.bankName).trim() : "";
+      const chequeDate = body.chequeDate != null ? String(body.chequeDate).trim() : "";
+      const utrNo = body.utrNo != null ? String(body.utrNo).trim() : "";
+      const remarks = body.remarks != null ? String(body.remarks).trim() : "";
       if (!traderLicenceId || !Number.isFinite(amount) || amount <= 0) {
         return sendApiError(res, 400, "MKT_ADV_DEPOSIT_FIELDS", "traderLicenceId and positive amountInr are required");
       }
+      if (!clientRequestId) {
+        return sendApiError(res, 400, "MKT_ADV_DEPOSIT_IDEMPOTENCY", "clientRequestId is required to block duplicate deposits");
+      }
+      await ensureMarketFeeAdvanceTallyMaps();
 
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, traderLicenceId)).limit(1);
       if (!lic) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Trader licence not found");
       const scopeDep = await assertTraderLicenceAccessibleInUserScope(db, req, lic);
       if (!scopeDep.ok) return sendApiError(res, scopeDep.status, scopeDep.code, scopeDep.message);
 
+      const sourceRecordId = `market_advance_deposit:${traderLicenceId}:${clientRequestId}`;
+      const [existing] = await db
+        .select()
+        .from(iomsReceipts)
+        .where(and(eq(iomsReceipts.sourceModule, "M-04"), eq(iomsReceipts.sourceRecordId, sourceRecordId)))
+        .limit(1);
+      if (existing) {
+        const [ledgerExisting] = await db
+          .select()
+          .from(marketFeeLedger)
+          .where(eq(marketFeeLedger.receiptId, existing.id))
+          .limit(1);
+        const balance = await getMarketFeeAdvanceBalance(traderLicenceId);
+        return res.status(200).json({
+          ok: true,
+          duplicate: true,
+          receiptId: existing.id,
+          receiptNo: existing.receiptNo,
+          transactionRef: shortHeadSeqFromReceiptNo(existing.receiptNo),
+          ledgerEntryId: ledgerExisting?.id ?? null,
+          newBalance: balance,
+        });
+      }
+
       const createdBy = req.user?.id ?? "system";
       const receipt = await createIomsReceipt({
         yardId: lic.yardId,
-        revenueHead: "MarketFee",
+        revenueHead: MARKET_FEE_ADVANCE_DEPOSIT_HEAD,
         payerName: lic.firmName ?? traderLicenceId,
         payerType: "TraderLicence",
         payerRefId: traderLicenceId,
-        amount: Number(amount.toFixed(2)),
+        amount: roundInr2(amount),
         paymentMode,
         sourceModule: "M-04",
-        sourceRecordId: `market_advance_deposit:${traderLicenceId}:${new Date().toISOString()}`,
+        sourceRecordId,
         unifiedEntityId: unifiedEntityIdFromTrackA(traderLicenceId),
         createdBy,
+        chequeNo: chequeNo || utrNo || null,
+        bankName: bankName || null,
+        chequeDate: chequeDate || null,
+        gatewayRef: utrNo || null,
+        narration: remarks || null,
       });
 
       // Phase-1: counter deposit is considered paid immediately.
-      await db.update(iomsReceipts).set({ status: "Paid", gatewayRef: "Manual" }).where(eq(iomsReceipts.id, receipt.id));
+      await db.update(iomsReceipts).set({ status: "Paid", gatewayRef: utrNo || "Manual" }).where(eq(iomsReceipts.id, receipt.id));
 
       const now = new Date().toISOString();
       const entryId = nanoid();
@@ -1091,7 +1209,7 @@ export function registerMarketIomsRoutes(app: Express) {
         yardId: lic.yardId,
         entryDate: now.slice(0, 10),
         entryType: "Deposit",
-        amountInr: Number(amount.toFixed(2)),
+        amountInr: roundInr2(amount),
         receiptId: receipt.id,
         sourceModule: "M-04",
         sourceRecordId: receipt.id,
@@ -1100,7 +1218,14 @@ export function registerMarketIomsRoutes(app: Express) {
       });
 
       const balance = await getMarketFeeAdvanceBalance(traderLicenceId);
-      res.status(201).json({ ok: true, receiptId: receipt.id, ledgerEntryId: entryId, newBalance: balance });
+      res.status(201).json({
+        ok: true,
+        receiptId: receipt.id,
+        receiptNo: receipt.receiptNo,
+        transactionRef: shortHeadSeqFromReceiptNo(receipt.receiptNo),
+        ledgerEntryId: entryId,
+        newBalance: balance,
+      });
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to record deposit");
@@ -1109,41 +1234,130 @@ export function registerMarketIomsRoutes(app: Express) {
 
   app.post("/api/ioms/market/advance-ledger/refund", async (req, res) => {
     try {
+      const {
+        MARKET_FEE_ADVANCE_REFUND_HEAD,
+        getMarketFeeAdvanceBalance,
+        getMarketFeeAdvanceSummary,
+        buildMfrBreakdownJson,
+        shortHeadSeqFromReceiptNo,
+        roundInr2,
+        ensureMarketFeeAdvanceTallyMaps,
+      } = await import("./market-fee-advance-ledger");
+
       const body = req.body as Record<string, unknown>;
       const traderLicenceId = String(body.traderLicenceId ?? "").trim();
       const amount = Number(body.amountInr ?? NaN);
-      const paymentMode = String(body.paymentMode ?? "Cash").trim();
+      const paymentMode = String(body.paymentMode ?? "Cash").trim() || "Cash";
+      const clientRequestId = String(body.clientRequestId ?? "").trim();
+      const againstDepositReceiptId = String(body.againstDepositReceiptId ?? "").trim();
+      const chequeNo = body.chequeNo != null ? String(body.chequeNo).trim() : "";
+      const bankName = body.bankName != null ? String(body.bankName).trim() : "";
+      const chequeDate = body.chequeDate != null ? String(body.chequeDate).trim() : "";
+      const utrNo = body.utrNo != null ? String(body.utrNo).trim() : "";
       if (!traderLicenceId || !Number.isFinite(amount) || amount <= 0) {
         return sendApiError(res, 400, "MKT_ADV_REFUND_FIELDS", "traderLicenceId and positive amountInr are required");
       }
+      if (!clientRequestId) {
+        return sendApiError(res, 400, "MKT_ADV_REFUND_IDEMPOTENCY", "clientRequestId is required to block duplicate refunds");
+      }
+      await ensureMarketFeeAdvanceTallyMaps();
+
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, traderLicenceId)).limit(1);
       if (!lic) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Trader licence not found");
       const scopeRef = await assertTraderLicenceAccessibleInUserScope(db, req, lic);
       if (!scopeRef.ok) return sendApiError(res, scopeRef.status, scopeRef.code, scopeRef.message);
 
-      const bal = await getMarketFeeAdvanceBalance(traderLicenceId);
-      if (bal < amount - 0.01) {
-        return sendApiError(res, 400, "MKT_ADV_REFUND_TOO_MUCH", "Refund amount exceeds advance balance", {
-          balance: bal,
+      const sourceRecordId = `market_advance_refund:${traderLicenceId}:${clientRequestId}`;
+      const [existing] = await db
+        .select()
+        .from(iomsReceipts)
+        .where(and(eq(iomsReceipts.sourceModule, "M-04"), eq(iomsReceipts.sourceRecordId, sourceRecordId)))
+        .limit(1);
+      if (existing) {
+        const [ledgerExisting] = await db
+          .select()
+          .from(marketFeeLedger)
+          .where(eq(marketFeeLedger.receiptId, existing.id))
+          .limit(1);
+        const newBal = await getMarketFeeAdvanceBalance(traderLicenceId);
+        return res.status(200).json({
+          ok: true,
+          duplicate: true,
+          receiptId: existing.id,
+          receiptNo: existing.receiptNo,
+          transactionRef: shortHeadSeqFromReceiptNo(existing.receiptNo),
+          ledgerEntryId: ledgerExisting?.id ?? null,
+          newBalance: newBal,
         });
       }
 
-      // Represent refund via a MarketFee receipt with status Reversed (cash outflow record).
+      const summary = await getMarketFeeAdvanceSummary(traderLicenceId);
+      const bal = summary.available;
+      const refundAmt = roundInr2(amount);
+      if (bal < refundAmt - 0.01) {
+        return sendApiError(res, 400, "MKT_ADV_REFUND_TOO_MUCH", "Refund amount exceeds unadjusted advance balance", {
+          balance: bal,
+          available: bal,
+        });
+      }
+
+      let againstDepositReceiptNo: string | null = null;
+      let againstDepositReceiptDate: string | null = null;
+      let againstDepositShortRef: string | null = null;
+      if (againstDepositReceiptId) {
+        const [dep] = await db
+          .select()
+          .from(iomsReceipts)
+          .where(eq(iomsReceipts.id, againstDepositReceiptId))
+          .limit(1);
+        if (
+          !dep ||
+          dep.payerRefId !== traderLicenceId ||
+          String(dep.revenueHead) !== "MarketFeeAdvanceDeposit"
+        ) {
+          return sendApiError(res, 400, "MKT_ADV_REFUND_DEPOSIT", "againstDepositReceiptId must be an MFD deposit for this trader");
+        }
+        againstDepositReceiptNo = dep.receiptNo;
+        againstDepositReceiptDate = String(dep.createdAt ?? "").slice(0, 10) || null;
+        againstDepositShortRef = shortHeadSeqFromReceiptNo(dep.receiptNo);
+      }
+
+      const balanceAfter = roundInr2(bal - refundAmt);
+      const m03BreakdownJson = buildMfrBreakdownJson({
+        kind: "market_fee_advance_refund",
+        totalDeposited: summary.deposited,
+        totalAdjusted: summary.adjusted,
+        balanceBefore: bal,
+        refundAmount: refundAmt,
+        balanceAfter,
+        againstDepositReceiptNo,
+        againstDepositReceiptDate,
+        againstDepositShortRef,
+      });
+
       const createdBy = req.user?.id ?? "system";
       const receipt = await createIomsReceipt({
         yardId: lic.yardId,
-        revenueHead: "MarketFee",
+        revenueHead: MARKET_FEE_ADVANCE_REFUND_HEAD,
         payerName: lic.firmName ?? traderLicenceId,
         payerType: "TraderLicence",
         payerRefId: traderLicenceId,
-        amount: Number(amount.toFixed(2)),
+        amount: refundAmt,
         paymentMode,
         sourceModule: "M-04",
-        sourceRecordId: `market_advance_refund:${traderLicenceId}:${new Date().toISOString()}`,
+        sourceRecordId,
         unifiedEntityId: unifiedEntityIdFromTrackA(traderLicenceId),
         createdBy,
+        chequeNo: chequeNo || utrNo || null,
+        bankName: bankName || null,
+        chequeDate: chequeDate || null,
+        gatewayRef: utrNo || "RefundOut",
+        m03BreakdownJson,
       });
-      await db.update(iomsReceipts).set({ status: "Reversed", gatewayRef: "RefundOut" }).where(eq(iomsReceipts.id, receipt.id));
+      await db
+        .update(iomsReceipts)
+        .set({ status: "Reversed", gatewayRef: utrNo || "RefundOut" })
+        .where(eq(iomsReceipts.id, receipt.id));
 
       const now = new Date().toISOString();
       const entryId = nanoid();
@@ -1153,7 +1367,7 @@ export function registerMarketIomsRoutes(app: Express) {
         yardId: lic.yardId,
         entryDate: now.slice(0, 10),
         entryType: "Refund",
-        amountInr: Number((-amount).toFixed(2)),
+        amountInr: roundInr2(-refundAmt),
         receiptId: receipt.id,
         sourceModule: "M-04",
         sourceRecordId: receipt.id,
@@ -1162,7 +1376,14 @@ export function registerMarketIomsRoutes(app: Express) {
       });
 
       const newBal = await getMarketFeeAdvanceBalance(traderLicenceId);
-      res.status(201).json({ ok: true, receiptId: receipt.id, ledgerEntryId: entryId, newBalance: newBal });
+      res.status(201).json({
+        ok: true,
+        receiptId: receipt.id,
+        receiptNo: receipt.receiptNo,
+        transactionRef: shortHeadSeqFromReceiptNo(receipt.receiptNo),
+        ledgerEntryId: entryId,
+        newBalance: newBal,
+      });
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to record refund");
@@ -2565,7 +2786,6 @@ export function registerMarketIomsRoutes(app: Express) {
       if (!scopeRetPdf.ok) return sendApiError(res, 404, "MKT_RETURN_NOT_FOUND", "Return not found");
       const [yard] = await db.select({ name: yards.name, code: yards.code }).from(yards).where(eq(yards.id, lic.yardId)).limit(1);
       const yardLabel = yard?.name ? `${yard.name} (${yard.code})` : lic.yardId;
-      const traderLabel = lic.licenceNo ? `${lic.licenceNo}${lic.firmName ? ` — ${lic.firmName}` : ""}` : (lic.firmName ?? lic.id);
       const lines = await db.select().from(marketMonthlyReturnLines).where(eq(marketMonthlyReturnLines.returnId, id));
       const lineCommodityIds = [...new Set(lines.map((l) => String(l.commodityId ?? "")).filter(Boolean))];
       const commodityById: Record<string, { name: string; unit: string | null }> = {};
@@ -2587,7 +2807,109 @@ export function registerMarketIomsRoutes(app: Express) {
           };
         }
       }
-      const pdf = await buildMarketReturnPdf({ ret, lines, yardLabel, traderLabel, commodityById });
+
+      // Split purchases: Farmer → Producers, Trader → Traders (wizard); farmerId set → Producers (legacy PT).
+      const purchaseSplitByCommodityId: Record<string, MarketReturnPurchaseSplit> = {};
+      const bumpSplit = (
+        commodityId: string,
+        kind: "producer" | "trader",
+        qty: number,
+        val: number,
+      ) => {
+        const k = String(commodityId ?? "").trim();
+        if (!k) return;
+        const cur = purchaseSplitByCommodityId[k] ?? {
+          producerQty: 0,
+          producerValueInr: 0,
+          traderQty: 0,
+          traderValueInr: 0,
+        };
+        if (kind === "producer") {
+          cur.producerQty += qty;
+          cur.producerValueInr += val;
+        } else {
+          cur.traderQty += qty;
+          cur.traderValueInr += val;
+        }
+        purchaseSplitByCommodityId[k] = cur;
+      };
+      try {
+        const { from, to } = monthToRange(ret.period);
+        const ptRows = await db
+          .select({
+            commodityId: purchaseTransactions.commodityId,
+            qty: purchaseTransactions.quantity,
+            val: purchaseTransactions.declaredValue,
+            farmerId: purchaseTransactions.farmerId,
+            purchaseType: purchaseTransactions.purchaseType,
+          })
+          .from(purchaseTransactions)
+          .where(
+            and(
+              eq(purchaseTransactions.traderLicenceId, ret.traderLicenceId),
+              eq(purchaseTransactions.status, "Approved"),
+              gte(purchaseTransactions.transactionDate, from),
+              lt(purchaseTransactions.transactionDate, to),
+            ),
+          );
+        for (const r of ptRows) {
+          const type = String(r.purchaseType ?? "").toLowerCase();
+          const kind: "producer" | "trader" =
+            type.includes("trader") || (!r.farmerId && type.includes("dealer"))
+              ? "trader"
+              : r.farmerId || type.includes("farmer") || type.includes("producer") || !type.includes("trader")
+                ? "producer"
+                : "trader";
+          bumpSplit(r.commodityId, kind, Number(r.qty ?? 0) || 0, Number(r.val ?? 0) || 0);
+        }
+        const wizRows = await db
+          .select({
+            commodityId: marketTransactionCommodities.commodityId,
+            qty: marketTransactionCommodities.quantity,
+            val: marketTransactionCommodities.commodityValue,
+            sellerType: marketTransactions.sellerType,
+          })
+          .from(marketTransactionCommodities)
+          .innerJoin(marketTransactions, eq(marketTransactionCommodities.transactionId, marketTransactions.id))
+          .where(
+            and(
+              eq(marketTransactions.status, "Finalized"),
+              gte(marketTransactions.transactionDate, from),
+              lt(marketTransactions.transactionDate, to),
+              wizardPurchaseTraderMatch(ret.traderLicenceId),
+            ),
+          );
+        for (const r of wizRows) {
+          const seller = String(r.sellerType ?? "").trim().toLowerCase();
+          bumpSplit(
+            r.commodityId,
+            seller === "trader" ? "trader" : "producer",
+            Number(r.qty ?? 0) || 0,
+            Number(r.val ?? 0) || 0,
+          );
+        }
+      } catch (splitErr) {
+        console.warn("[market-return-pdf] purchase split unavailable:", splitErr);
+      }
+
+      const cfg = await getMergedSystemConfig().catch(() => ({} as Record<string, string>));
+      const directorName =
+        String(cfg.market_return_director_name ?? "").trim() || "Ulhas Umarye";
+
+      const pdf = await buildMarketReturnPdf({
+        ret,
+        lines,
+        yardLabel,
+        trader: {
+          firmName: String(lic.firmName ?? "").trim() || "—",
+          licenceNoWithClass: formatLicenceNoWithClass(lic.licenceNo, lic.lmLicenseClass),
+          address: String(lic.address ?? "").trim() || yard?.name || "—",
+        },
+        commodityById,
+        purchaseSplitByCommodityId:
+          Object.keys(purchaseSplitByCommodityId).length > 0 ? purchaseSplitByCommodityId : undefined,
+        directorName,
+      });
       const safeName = (ret.acknowledgementRef ?? ret.id).replace(/[^\w.-]+/g, "_");
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader("Content-Disposition", `attachment; filename="market-return-${safeName}.pdf"`);

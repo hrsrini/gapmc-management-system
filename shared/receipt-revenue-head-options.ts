@@ -22,6 +22,9 @@ const STANDARD_REVENUE_HEAD_LABELS: Record<StandardRevenueHead, string> = {
   SecurityDepositRefund: "Security Deposit Refund",
   CaseESecurityDeposit: "Security Deposit (Market Fee) — Check Post",
   CaseESecurityDepositRefund: "Security Deposit (Market Fee) Refund — Check Post",
+  MarketFeeAdvanceDeposit: "Individual Deposit (Market Fee)",
+  MarketFeeAdvanceRefund: "Market Fee Advance Refund",
+  MarketFeeAdvanceAdjustment: "Market Fee Advance Adjustment",
   Miscellaneous: "Miscellaneous",
   Consolidated: "Consolidated (multi-head)",
 };

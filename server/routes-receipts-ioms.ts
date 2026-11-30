@@ -38,7 +38,6 @@ import { resolveRentFormalAllotmentRefNo } from "./rent-allotment-reference";
 import { parseUnifiedEntityId } from "@shared/unified-entity-id";
 import {
   abbreviateReceiptHeadCode,
-  isStandardRevenueHead,
   manualReceiptPostingHead,
 } from "@shared/manual-receipt-types";
 import { isM05ConsolidatedReceipt } from "@shared/manual-consolidated-receipt";
@@ -175,18 +174,6 @@ function assertCounterDuesPaymentMode(mode: string): void {
   );
 }
 
-const REVENUE_HEAD_CODES: Record<string, string> = {
-  Rent: "RENT",
-  GSTInvoice: "GST",
-  RentArrearsInterest: "RINT",
-  MarketFee: "MFEE",
-  LicenceFee: "LCFEE",
-  SecurityDeposit: "SECDEP",
-  SecurityDepositRefund: "SECREF",
-  Miscellaneous: "MISC",
-  Consolidated: "CONS",
-};
-
 function getFinancialYear(): string {
   const d = new Date();
   const y = d.getFullYear();
@@ -196,14 +183,16 @@ function getFinancialYear(): string {
   return `${y - 1}-${String(y).slice(-2)}`;
 }
 
-/** Generate next receipt number and increment sequence (atomic). */
+/**
+ * Generate next receipt number and increment sequence (atomic).
+ * Head codes come from shared `abbreviateReceiptHeadCode` so Case E uses SDEP/SDRF
+ * (not MISC) and stays aligned with STANDARD_REVENUE_HEADS.
+ */
 export async function generateNextReceiptNo(
   yardId: string,
   revenueHead: string
 ): Promise<string> {
-  const headCode = isStandardRevenueHead(revenueHead)
-    ? (REVENUE_HEAD_CODES[revenueHead] ?? "MISC")
-    : abbreviateReceiptHeadCode(revenueHead);
+  const headCode = abbreviateReceiptHeadCode(revenueHead);
   const fy = getFinancialYear();
 
   const [yard] = await db.select({ code: yards.code }).from(yards).where(eq(yards.id, yardId));
@@ -231,6 +220,13 @@ export async function generateNextReceiptNo(
   });
 
   return `GAPLMB/${loc}/${fy}/${headCode}/${String(nextSeq).padStart(4, "0")}`;
+}
+
+function isPgUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: string; constraint?: string; message?: string };
+  if (String(e?.code ?? "") === "23505") return true;
+  const msg = String(e?.message ?? "").toLowerCase();
+  return msg.includes("ioms_receipts_receipt_no_unique") || msg.includes("duplicate key");
 }
 
 /** Internal: create a receipt (called by M-02, M-03, M-04, M-06, M-08). */
@@ -298,51 +294,67 @@ export async function createIomsReceipt(params: {
     params.totalAmountOverride != null && Number.isFinite(params.totalAmountOverride)
       ? Math.round(Number(params.totalAmountOverride) * 100) / 100
       : baseTotal;
-  const receiptNo = await generateNextReceiptNo(params.yardId, params.revenueHead);
-  const id = nanoid();
   const ymd = params.paymentDateYmd != null ? String(params.paymentDateYmd).trim().slice(0, 10) : "";
   const now =
     ymd && /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? `${ymd}T12:00:00.000Z` : new Date().toISOString();
   const unifiedEntityId = normalizeReceiptUnifiedEntityId(params.unifiedEntityId);
 
-  await db.insert(iomsReceipts).values({
-    id,
-    receiptNo,
-    yardId: params.yardId,
-    revenueHead: params.revenueHead,
-    payerName: params.payerName ?? null,
-    payerType: params.payerType ?? null,
-    payerRefId: params.payerRefId ?? null,
-    isGracePeriod: Boolean(params.isGracePeriod),
-    amount,
-    cgst,
-    sgst,
-    totalAmount,
-    tdsAmount: Number(params.tdsAmount ?? 0) || 0,
-    paymentMode: params.paymentMode,
-    gatewayRef: params.gatewayRef ?? null,
-    chequeNo: params.chequeNo ?? null,
-    bankName: params.bankName ?? null,
-    chequeDate: params.chequeDate ?? null,
-    sourceModule: params.sourceModule ?? null,
-    sourceRecordId: params.sourceRecordId ?? null,
-    m03BreakdownJson: params.m03BreakdownJson != null && String(params.m03BreakdownJson).trim() !== "" ? String(params.m03BreakdownJson) : null,
-    unifiedEntityId,
-    manualReceiptTypeId: params.manualReceiptTypeId ?? null,
-    payerPartyType: params.payerPartyType ?? null,
-    payerAddress: params.payerAddress ?? null,
-    payerContact: params.payerContact ?? null,
-    premisesAssetId: params.premisesAssetId ?? null,
-    applicationRef: params.applicationRef ?? null,
-    narration: params.narration ?? null,
-    qrCodeUrl: `/api/ioms/receipts/public/qr?receiptNo=${encodeURIComponent(receiptNo)}`,
-    pdfUrl: null,
-    status: "Pending",
-    createdBy: params.createdBy,
-    createdAt: now,
-  });
-
-  return { id, receiptNo };
+  // Retry on rare receipt_no races (sequence gaps / concurrent inserts).
+  const maxAttempts = 5;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const receiptNo = await generateNextReceiptNo(params.yardId, params.revenueHead);
+    const id = nanoid();
+    try {
+      await db.insert(iomsReceipts).values({
+        id,
+        receiptNo,
+        yardId: params.yardId,
+        revenueHead: params.revenueHead,
+        payerName: params.payerName ?? null,
+        payerType: params.payerType ?? null,
+        payerRefId: params.payerRefId ?? null,
+        isGracePeriod: Boolean(params.isGracePeriod),
+        amount,
+        cgst,
+        sgst,
+        totalAmount,
+        tdsAmount: Number(params.tdsAmount ?? 0) || 0,
+        paymentMode: params.paymentMode,
+        gatewayRef: params.gatewayRef ?? null,
+        chequeNo: params.chequeNo ?? null,
+        bankName: params.bankName ?? null,
+        chequeDate: params.chequeDate ?? null,
+        sourceModule: params.sourceModule ?? null,
+        sourceRecordId: params.sourceRecordId ?? null,
+        m03BreakdownJson:
+          params.m03BreakdownJson != null && String(params.m03BreakdownJson).trim() !== ""
+            ? String(params.m03BreakdownJson)
+            : null,
+        unifiedEntityId,
+        manualReceiptTypeId: params.manualReceiptTypeId ?? null,
+        payerPartyType: params.payerPartyType ?? null,
+        payerAddress: params.payerAddress ?? null,
+        payerContact: params.payerContact ?? null,
+        premisesAssetId: params.premisesAssetId ?? null,
+        applicationRef: params.applicationRef ?? null,
+        narration: params.narration ?? null,
+        qrCodeUrl: `/api/ioms/receipts/public/qr?receiptNo=${encodeURIComponent(receiptNo)}`,
+        pdfUrl: null,
+        status: "Pending",
+        createdBy: params.createdBy,
+        createdAt: now,
+      });
+      return { id, receiptNo };
+    } catch (err) {
+      lastErr = err;
+      if (!isPgUniqueViolation(err) || attempt === maxAttempts) throw err;
+      console.warn(
+        `[receipts] receipt_no unique collision on attempt ${attempt} (${receiptNo}); retrying`,
+      );
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("Failed to allocate unique receipt number");
 }
 
 export function registerReceiptsIomsRoutes(app: Express) {

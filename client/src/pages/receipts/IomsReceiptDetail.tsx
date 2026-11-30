@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Receipt, ArrowLeft, AlertCircle, ExternalLink, Download, QrCode, Undo2, Printer } from "lucide-react";
+import { Receipt, ArrowLeft, AlertCircle, ExternalLink, Download, QrCode, Undo2 } from "lucide-react";
 import QRCode from "qrcode";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -393,9 +393,6 @@ export default function IomsReceiptDetail() {
             </Button>
             <Button variant="outline" size="sm" onClick={() => downloadServerPdf()}>
               <Download className="h-4 w-4 mr-1" /> PDF
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => window.print()}>
-              <Printer className="h-4 w-4 mr-1" /> Print
             </Button>
             {canUpdate &&
               (receipt.paymentMode === "Cheque" || receipt.paymentMode === "DD") &&

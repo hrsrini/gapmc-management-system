@@ -49,6 +49,10 @@ export type ReceiptPdfLayoutContext = {
   branding: ReturnType<typeof getReceiptPdfBranding>;
   receiptTitle: string;
   receiptNo: string;
+  /** Face label before receipt number — default "Receipt No". */
+  receiptNoCaption: string;
+  /** Face label before payer name — default "Received with thanks From". */
+  payerLineCaption: string;
   dateLabel: string;
   paymentDetailLine: string;
   remarks: string;
@@ -62,6 +66,8 @@ export type ReceiptPdfLayoutContext = {
   generatedByUsername: string;
   /** Present when revenueHead is MarketFee and source detail was resolved. */
   marketFeeDetail: MarketFeeReceiptPdfDetail | null;
+  /** Optional note under particulars (overrides default cheque note when set). */
+  paymentNoteOverride?: string | null;
 };
 
 async function resolveManualLedgerLabel(receipt: ReceiptRow): Promise<string | null> {
@@ -118,6 +124,11 @@ async function buildRemarks(receipt: ReceiptRow): Promise<string> {
   }
   const rh = String(receipt.revenueHead ?? "").trim();
   if (rh === "MarketFee") {
+    if (String(receipt.gatewayRef ?? "").trim() === "AdvanceAdjust") {
+      return "Market fee payment adjusted against Individual Deposit (Market Fee).";
+    }
+    const narr = String((receipt as { narration?: string | null }).narration ?? "").trim();
+    if (narr) return narr.endsWith(".") ? narr : `${narr}.`;
     return `Market fee payment (${payWord}).`;
   }
   if (rh === "SecurityDeposit") {
@@ -131,6 +142,12 @@ async function buildRemarks(receipt: ReceiptRow): Promise<string> {
   }
   if (rh === "CaseESecurityDepositRefund") {
     return "Refund of Security Deposit (Market Fee).";
+  }
+  if (rh === "MarketFeeAdvanceDeposit") {
+    return "Individual Deposit (Market Fee).";
+  }
+  if (rh === "MarketFeeAdvanceRefund") {
+    return "Refund of unadjusted advance: Individual Deposit (Market Fee).";
   }
   return `${rh || "payment"}.`;
 }
@@ -310,6 +327,26 @@ async function buildParticularRows(receipt: ReceiptRow): Promise<ReceiptPdfParti
         amount: Number(receipt.totalAmount ?? receipt.amount ?? 0),
       });
     }
+  } else if (rh === "MarketFeeAdvanceDeposit") {
+    rows.push({
+      label: "Individual Deposit (Market Fee)",
+      amount: Number(receipt.totalAmount ?? receipt.amount ?? 0),
+    });
+  } else if (rh === "MarketFeeAdvanceRefund") {
+    const { parseMfrBreakdown } = await import("./market-fee-advance-ledger");
+    const br = parseMfrBreakdown((receipt as { m03BreakdownJson?: string | null }).m03BreakdownJson);
+    if (br) {
+      rows.push({ label: "Total advance deposited", amount: br.totalDeposited });
+      rows.push({ label: "Total advance adjusted against Market Fee", amount: br.totalAdjusted });
+      rows.push({ label: "Previous available balance (before refund)", amount: br.balanceBefore });
+      rows.push({ label: "Refund Amount", amount: br.refundAmount });
+      rows.push({ label: "Remaining advance balance (after refund)", amount: br.balanceAfter });
+    } else {
+      rows.push({
+        label: "Market Fee Advance Refund",
+        amount: Number(receipt.totalAmount ?? receipt.amount ?? 0),
+      });
+    }
   } else if (rh === "RentArrearsInterest") {
     const interest = Number(receipt.amount ?? 0);
     if (interest > 0.005) rows.push({ label: "Interest on Rent", amount: interest });
@@ -377,6 +414,13 @@ function receiptTitle(receipt: ReceiptRow, yardCode: string | null, yardName: st
   if (rh === "CaseESecurityDepositRefund") {
     return `${cp} - Security Deposit Refund Receipt`;
   }
+  if (rh === "MarketFeeAdvanceDeposit") {
+    return otherReceiptTitleForYard(yardName, yardCode);
+  }
+  if (rh === "MarketFeeAdvanceRefund") {
+    const yard = (yardName ?? yardCode ?? "Yard").trim() || "Yard";
+    return `${yard} - Market Fee Advance Refund Receipt`;
+  }
   return otherReceiptTitleForYard(yardName, yardCode);
 }
 
@@ -431,7 +475,11 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
   /** Allotment Ref. No. removed from receipt face per format revision. */
   const allotmentReferenceLine: string | null = null;
 
-  const receivedFromLine = `Received with thanks From : ${payerDisplayName}`;
+  const rhFace = String(receipt.revenueHead ?? "").trim();
+  const isMfr = rhFace === "MarketFeeAdvanceRefund";
+  const receiptNoCaption = isMfr ? "Refund Receipt No" : "Receipt No";
+  const payerLineCaption = isMfr ? "Refunded To" : "Received with thanks From";
+  const receivedFromLine = `${payerLineCaption} : ${payerDisplayName}`;
 
   let generatedByUsername = String(receipt.createdBy ?? "").trim() || "—";
   if (receipt.createdBy) {
@@ -451,6 +499,33 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
       const mode = String(receipt.paymentMode ?? "Cash").trim() || "Cash";
       paymentDetailLine = `${mode}, after adjustment of INR ${adjTotal.toFixed(2)} from advance deposit`;
     }
+  }
+  if (
+    String(receipt.sourceModule ?? "").trim() === "M-04" &&
+    String(receipt.gatewayRef ?? "").trim() === "AdvanceAdjust"
+  ) {
+    paymentDetailLine = "Adjusted against Individual Deposit (Market Fee)";
+  }
+  if (isMfr) {
+    const { parseMfrBreakdown } = await import("./market-fee-advance-ledger");
+    const br = parseMfrBreakdown((receipt as { m03BreakdownJson?: string | null }).m03BreakdownJson);
+    const mode = String(receipt.paymentMode ?? "Cash").trim() || "Cash";
+    const utr = String(receipt.gatewayRef ?? "").trim();
+    const txnBit =
+      utr && utr !== "RefundOut" ? ` | Transaction Ref : ${utr}` : " | Transaction Ref : —";
+    paymentDetailLine = `${mode}${txnBit}`;
+    if (br?.againstDepositReceiptNo) {
+      const d = br.againstDepositReceiptDate
+        ? formatReceiptDateDmYyyy(`${br.againstDepositReceiptDate}T00:00:00.000Z`)
+        : "—";
+      paymentDetailLine += `\nOriginal Deposit : Receipt No. ${br.againstDepositReceiptNo} dated ${d}`;
+    }
+  }
+
+  let paymentNoteOverride: string | null = null;
+  if (isMfr) {
+    paymentNoteOverride =
+      "Note: Only the unadjusted advance balance is refundable; amounts adjusted against Market Fee are not refundable.";
   }
 
   const rows = await buildParticularRows(receipt);
@@ -475,6 +550,8 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
     branding,
     receiptTitle: receiptTitle(receipt, yard?.code ?? null, yard?.name ?? null),
     receiptNo: receipt.receiptNo,
+    receiptNoCaption,
+    payerLineCaption,
     dateLabel: formatReceiptDateDmYyyy(receipt.createdAt),
     paymentDetailLine,
     remarks,
@@ -488,6 +565,7 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
         ? (await resolveManualLedgerLabel(receipt)) ?? String(receipt.revenueHead ?? "")
         : String(receipt.revenueHead ?? ""),
     generatedByUsername,
+    paymentNoteOverride,
     marketFeeDetail,
   };
 }

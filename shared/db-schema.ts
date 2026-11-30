@@ -356,6 +356,7 @@ export const iomsRevenueHeadLedgerMap = gapmc.table("ioms_revenue_head_ledger_ma
 });
 
 /** Atomic sequence for Market monthly return acknowledgement refs (per yard + year). */
+/** M-04 monthly return ack/serial: GAPLMB/{LOC}/{FY}/{NNNNN}. `year` = FY start (e.g. 2026 for 2026-27). */
 export const marketReturnAckSequence = gapmc.table(
   "market_return_ack_sequence",
   {

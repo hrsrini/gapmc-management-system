@@ -86,6 +86,9 @@ const REVENUE_HEAD_MAP: { revenueHead: string; tallyLedgerId: string }[] = [
   { revenueHead: "SecurityDepositRefund", tallyLedgerId: "tl_sec_god" },
   { revenueHead: "CaseESecurityDeposit", tallyLedgerId: "tl_sec_mkt_fee" },
   { revenueHead: "CaseESecurityDepositRefund", tallyLedgerId: "tl_sec_mkt_fee" },
+  /** M-04 advance hold — posts to Individual Deposit (Market Fee) until purchase adjust. */
+  { revenueHead: "MarketFeeAdvanceDeposit", tallyLedgerId: "tl_ind_mf" },
+  { revenueHead: "MarketFeeAdvanceRefund", tallyLedgerId: "tl_ind_mf" },
   { revenueHead: "Miscellaneous", tallyLedgerId: "tl_misc" },
   // CONS series parent head — Tally export expands to per-line ledgers; map is fallback only.
   { revenueHead: "Consolidated", tallyLedgerId: "tl_misc" },

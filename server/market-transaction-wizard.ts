@@ -37,6 +37,12 @@ import {
   type CaseESdDepositStatus,
 } from "@shared/case-e-security-deposit";
 import { db, pool } from "./db";
+import {
+  allocateMfaShortRef,
+  buildMfaSourceRecordId,
+  getMarketFeeAdvanceBalance,
+  roundInr2,
+} from "./market-fee-advance-ledger";
 import { financialYearFromIsoTransactionDate } from "./market-purchase-transaction-no";
 import { assertIsoTransactionDate, resolveMarketFeePercentForPurchase } from "./market-fee-resolve";
 import { resolvePurchaseTransactionTraderRef } from "./market-purchase-trader-resolve";
@@ -250,14 +256,6 @@ export async function validateMarketTransactionWizard(
   return { ok: true };
 }
 
-async function getMarketFeeAdvanceBalance(traderLicenceId: string): Promise<number> {
-  const rows = await db
-    .select({ amountInr: marketFeeLedger.amountInr })
-    .from(marketFeeLedger)
-    .where(eq(marketFeeLedger.traderLicenceId, traderLicenceId));
-  return Math.round(rows.reduce((s, r) => s + Number(r.amountInr ?? 0), 0) * 100) / 100;
-}
-
 export async function createMarketTransactionDraft(args: {
   input: MarketTransactionWizardInput;
   createdBy: string;
@@ -457,6 +455,10 @@ export async function finalizeMarketTransaction(args: {
     });
   }
 
+  const advanceNarration = isAdvancePay
+    ? "Amount adjusted against Individual Deposit (Market Fee)."
+    : undefined;
+
   const created = await createIomsReceipt({
     yardId: tx.entryLocationId,
     revenueHead: calc.receiptRevenueHead,
@@ -476,25 +478,32 @@ export async function finalizeMarketTransaction(args: {
     chequeDate: args.paymentDetail?.chequeDate != null ? String(args.paymentDetail.chequeDate) : undefined,
     gatewayRef: args.paymentDetail?.utrNo != null ? String(args.paymentDetail.utrNo) : undefined,
     m03BreakdownJson,
+    narration: advanceNarration,
   });
 
   if (isAdvancePay && canonicalPayerLicenceId) {
+    const mfaRef = await allocateMfaShortRef(tx.entryLocationId);
     await db.insert(marketFeeLedger).values({
       id: nanoid(),
       traderLicenceId: canonicalPayerLicenceId,
       yardId: tx.entryLocationId,
       entryDate: tx.transactionDate,
       entryType: "Adjustment",
-      amountInr: -totalPayable,
+      amountInr: roundInr2(-totalPayable),
       receiptId: created.id,
       sourceModule: "M-04",
-      sourceRecordId: tx.id,
+      sourceRecordId: buildMfaSourceRecordId(mfaRef, tx.id),
       createdBy: args.createdBy,
       createdAt: now,
     });
     await db
       .update(iomsReceipts)
-      .set({ status: "Paid", gatewayRef: "AdvanceAdjust", paymentMode: "Cash" })
+      .set({
+        status: "Paid",
+        gatewayRef: "AdvanceAdjust",
+        paymentMode: "Cash",
+        narration: advanceNarration ?? "Amount adjusted against Individual Deposit (Market Fee).",
+      })
       .where(eq(iomsReceipts.id, created.id));
   } else {
     await db.update(iomsReceipts).set({ status: "Paid" }).where(eq(iomsReceipts.id, created.id));
