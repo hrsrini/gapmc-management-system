@@ -1,7 +1,7 @@
 /**
- * Trader licences are treated as organisation-wide (not tied to a single yard for operations).
- * Scoped users may still work with a licence if they have a relationship in their assigned locations:
- * registration yard, prior yard purchases, checkpost inward, or an active premises allocation.
+ * Trader licences are visible/operable for scoped users when:
+ * home yard, any Active location mapping, prior yard purchases, checkpost inward,
+ * or an active premises allocation intersects the user's posted locations.
  */
 import type { Request } from "express";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
@@ -11,6 +11,7 @@ import {
   assets,
   checkPostInward,
   purchaseTransactions,
+  traderLicenceLocationMappings,
   traderLicences,
 } from "@shared/db-schema";
 import type * as schema from "@shared/db-schema";
@@ -41,6 +42,20 @@ export async function assertTraderLicenceAccessibleInUserScope(db: Db, req: Requ
   if (scopedIds.includes(lic.yardId)) {
     return { ok: true };
   }
+
+  // Secondary Active mapped locations (e.g. home Mapusa, Active Pernem → Pernem user can operate).
+  const [mapped] = await db
+    .select({ yardId: traderLicenceLocationMappings.yardId })
+    .from(traderLicenceLocationMappings)
+    .where(
+      and(
+        eq(traderLicenceLocationMappings.traderLicenceId, lic.id),
+        eq(traderLicenceLocationMappings.status, "Active"),
+        inArray(traderLicenceLocationMappings.yardId, scopedIds),
+      ),
+    )
+    .limit(1);
+  if (mapped) return { ok: true };
 
   const [pt] = await db
     .select({ id: purchaseTransactions.id })

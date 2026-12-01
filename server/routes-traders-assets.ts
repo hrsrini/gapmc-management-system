@@ -87,6 +87,7 @@ import {
   licenceAccessibleViaMappings,
   licenceHasActiveMapping,
   listMappedYardsForLicence,
+  traderLicenceIdsWithActiveMappingInYards,
   unmapLicenceLocation,
   upsertActiveLicenceMappings,
 } from "./trader-licence-location-mappings";
@@ -381,6 +382,16 @@ function licenceYardAccessible(req: Request, yardId: string): boolean {
   if (req.user?.roles.some((r) => r.tier === "ADMIN")) return true;
   if ((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass) return true;
   return yardInScope(req, yardId);
+}
+
+/** Home yard OR any Active mapped location in the user's posted scope. */
+async function licenceRowAccessible(
+  req: Request,
+  lic: { id: string; yardId: string },
+): Promise<boolean> {
+  if (req.user?.roles.some((r) => r.tier === "ADMIN")) return true;
+  if ((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass) return true;
+  return licenceAccessibleViaMappings(req, lic.id, lic.yardId);
 }
 
 /** Premises master (M-02) must sit on a Yard row, not CheckPost or HO. */
@@ -1130,11 +1141,24 @@ export function registerTradersAssetsRoutes(app: Express) {
 
       const inScope = (y: string) => !scopedIds || scopedIds.length === 0 || scopedIds.includes(y);
 
-      const [lics, ents, adHocs] = await Promise.all([
-        db.select().from(traderLicences).orderBy(desc(traderLicences.updatedAt)),
-        db.select().from(entities).orderBy(desc(entities.updatedAt)),
-        db.select().from(adHocEntities).orderBy(desc(adHocEntities.updatedAt)),
-      ]);
+      const [lics, ents, adHocs, scopedMappedLicenceIds, scopedMappedEntityIds, yardMappedLicenceIds, yardMappedEntityIds] =
+        await Promise.all([
+          db.select().from(traderLicences).orderBy(desc(traderLicences.updatedAt)),
+          db.select().from(entities).orderBy(desc(entities.updatedAt)),
+          db.select().from(adHocEntities).orderBy(desc(adHocEntities.updatedAt)),
+          scopedIds && scopedIds.length > 0
+            ? traderLicenceIdsWithActiveMappingInYards(scopedIds)
+            : Promise.resolve([] as string[]),
+          scopedIds && scopedIds.length > 0
+            ? entityIdsWithActiveMappingInYards(scopedIds)
+            : Promise.resolve([] as string[]),
+          yardId ? traderLicenceIdsWithActiveMappingInYards([yardId]) : Promise.resolve([] as string[]),
+          yardId ? entityIdsWithActiveMappingInYards([yardId]) : Promise.resolve([] as string[]),
+        ]);
+      const scopedMappedLicenceSet = new Set(scopedMappedLicenceIds);
+      const scopedMappedEntitySet = new Set(scopedMappedEntityIds);
+      const yardMappedLicenceSet = new Set(yardMappedLicenceIds);
+      const yardMappedEntitySet = new Set(yardMappedEntityIds);
 
       const list = [
         // Prefer Active new licences; hide superseded olds from operational pickers.
@@ -1197,8 +1221,20 @@ export function registerTradersAssetsRoutes(app: Express) {
           };
         }),
       ]
-        .filter((r) => inScope(r.yardId))
-        .filter((r) => (yardId ? r.yardId === yardId : true))
+        .filter((r) => {
+          if (inScope(r.yardId)) return true;
+          if (r.kind === "TrackA" && scopedMappedLicenceSet.has(r.refId)) return true;
+          if (r.kind === "TrackB" && scopedMappedEntitySet.has(r.refId)) return true;
+          return false;
+        })
+        .filter((r) => {
+          if (!yardId) return true;
+          if (scopedIds && scopedIds.length > 0 && !scopedIds.includes(yardId)) return false;
+          if (r.yardId === yardId) return true;
+          if (r.kind === "TrackA") return yardMappedLicenceSet.has(r.refId);
+          if (r.kind === "TrackB") return yardMappedEntitySet.has(r.refId);
+          return false;
+        })
         .filter((r) => (statusQ ? String(r.status ?? "") === statusQ : true))
         .filter((r) => {
           if (!q) return true;
@@ -1226,7 +1262,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       if (parsed.kind === "TA") {
         const tenantLicenceId = parsed.refId;
         const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, tenantLicenceId)).limit(1);
-        if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+        if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
 
         const { listM03RentInvoiceDuesForTraderLicence } = await import("./m03-rent-invoice-dues");
         const { formatLicenceWithLinkedOldBracket } = await import("./licence-old-new-link");
@@ -1716,7 +1752,7 @@ export function registerTradersAssetsRoutes(app: Express) {
         .from(traderLicences)
         .where(eq(traderLicences.id, String(pt.traderLicenceId)))
         .limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) {
+      if (!lic || !(await licenceRowAccessible(req, lic))) {
         return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Trader licence not found");
       }
       const mktPayer =
@@ -1902,12 +1938,14 @@ export function registerTradersAssetsRoutes(app: Express) {
 
       if (parsed.kind === "TA") {
         const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, parsed.refId)).limit(1);
-        if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+        if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
         return res.json({ unifiedId, kind: "TrackA", refId: lic.id, record: lic });
       }
       if (parsed.kind === "TB") {
         const [ent] = await db.select().from(entities).where(eq(entities.id, parsed.refId)).limit(1);
-        if (!ent || !yardInScope(req, ent.yardId)) return sendApiError(res, 404, "ENTITY_NOT_FOUND", "Entity not found");
+        if (!ent || !(await entityAccessibleInScope(req, ent.id, ent.yardId))) {
+          return sendApiError(res, 404, "ENTITY_NOT_FOUND", "Entity not found");
+        }
         return res.json({ unifiedId, kind: "TrackB", refId: ent.id, record: ent });
       }
       const [ah] = await db.select().from(adHocEntities).where(eq(adHocEntities.id, parsed.refId)).limit(1);
@@ -2398,11 +2436,29 @@ export function registerTradersAssetsRoutes(app: Express) {
       );
       const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       const conditions = [];
-      // Admin allYards=1 or check-post operators: list licences org-wide (not limited to home yard).
+      // Admin allYards=1 or check-post operators: list licences org-wide.
+      // Scoped yard users: home yard OR any Active secondary mapped location.
       if (!(allYards && isAdmin) && !checkPostBypass && scopedIds && scopedIds.length > 0) {
-        conditions.push(inArray(traderLicences.yardId, scopedIds));
+        const mappedIds = await traderLicenceIdsWithActiveMappingInYards(scopedIds);
+        if (mappedIds.length > 0) {
+          conditions.push(or(inArray(traderLicences.id, mappedIds), inArray(traderLicences.yardId, scopedIds)));
+        } else {
+          conditions.push(inArray(traderLicences.yardId, scopedIds));
+        }
       }
-      if (yardId) conditions.push(eq(traderLicences.yardId, yardId));
+      if (yardId) {
+        // When the user is yard-scoped, only honour yardId filters for yards they can access.
+        if (scopedIds && scopedIds.length > 0 && !scopedIds.includes(yardId) && !(allYards && isAdmin) && !checkPostBypass) {
+          conditions.push(sql`false`);
+        } else {
+          const mappedToYard = await traderLicenceIdsWithActiveMappingInYards([yardId]);
+          if (mappedToYard.length > 0) {
+            conditions.push(or(inArray(traderLicences.id, mappedToYard), eq(traderLicences.yardId, yardId)));
+          } else {
+            conditions.push(eq(traderLicences.yardId, yardId));
+          }
+        }
+      }
       if (status) conditions.push(eq(traderLicences.status, status));
       if (licenceTypes.length > 0) conditions.push(inArray(traderLicences.licenceType, licenceTypes));
       const lmLinked = String(req.query.lmLinked ?? "").trim() === "1";
@@ -2506,7 +2562,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       let list = limited ? await filtered.limit(limited) : await filtered;
       if (id && !list.some((row) => row.id === id)) {
         const [extra] = await db.select().from(traderLicences).where(eq(traderLicences.id, id)).limit(1);
-        if (extra) list = [extra, ...list];
+        if (extra && (await licenceRowAccessible(req, extra))) list = [extra, ...list];
       }
       res.json(list);
     } catch (e) {
@@ -2682,7 +2738,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       }
       const id = routeParamString(req.params.id);
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, id)).limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+      if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       const fn = lic.bmFormDocFile ? String(lic.bmFormDocFile).trim() : "";
       if (!fn || !isAllowedBmFormFileName(fn)) {
         return sendApiError(res, 404, "BM_FORM_NOT_FOUND", "No BM supporting document file on this licence.");
@@ -2710,7 +2766,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       }
       const id = routeParamString(req.params.id);
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, id)).limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+      if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       if (!traderLicenceUsesBmSupplement(lic.licenceType)) {
         return sendApiError(res, 400, "BM_FORM_TYPE", "BM supporting documents apply only to functionary licence types.");
       }
@@ -2756,7 +2812,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       }
       const id = routeParamString(req.params.id);
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, id)).limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+      if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       if (!traderLicenceUsesBmSupplement(lic.licenceType)) {
         return sendApiError(res, 400, "BM_FORM_TYPE", "BM supporting documents apply only to functionary licence types.");
       }
@@ -2783,7 +2839,7 @@ export function registerTradersAssetsRoutes(app: Express) {
     try {
       const licenceId = req.params.licenceId;
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, licenceId)).limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+      if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       const list = await db
         .select()
         .from(traderStockOpenings)
@@ -2800,7 +2856,7 @@ export function registerTradersAssetsRoutes(app: Express) {
     try {
       const licenceId = req.params.licenceId;
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, licenceId)).limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+      if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       const body = req.body as Record<string, unknown>;
       const commodityId = String(body.commodityId ?? "");
       const unit = String(body.unit ?? "");
@@ -2870,7 +2926,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       const [existing] = await db.select().from(traderStockOpenings).where(eq(traderStockOpenings.id, openingId)).limit(1);
       if (!existing) return sendApiError(res, 404, "STOCK_OPENING_NOT_FOUND", "Not found");
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, existing.traderLicenceId)).limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "STOCK_OPENING_NOT_FOUND", "Not found");
+      if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "STOCK_OPENING_NOT_FOUND", "Not found");
       const body = req.body as Record<string, unknown>;
       const updates: Record<string, unknown> = {};
       if (body.commodityId !== undefined) {
@@ -2946,7 +3002,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       const [existing] = await db.select().from(traderStockOpenings).where(eq(traderStockOpenings.id, openingId)).limit(1);
       if (!existing) return sendApiError(res, 404, "STOCK_OPENING_NOT_FOUND", "Not found");
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, existing.traderLicenceId)).limit(1);
-      if (!lic || !licenceYardAccessible(req, lic.yardId)) return sendApiError(res, 404, "STOCK_OPENING_NOT_FOUND", "Not found");
+      if (!lic || !(await licenceRowAccessible(req, lic))) return sendApiError(res, 404, "STOCK_OPENING_NOT_FOUND", "Not found");
       await db.delete(traderStockOpenings).where(eq(traderStockOpenings.id, openingId));
       writeAuditLog(req, { module: "Traders", action: "Delete", recordId: openingId, beforeValue: existing }).catch((e) => console.error("Audit log failed:", e));
       res.status(204).send();
@@ -3145,7 +3201,7 @@ export function registerTradersAssetsRoutes(app: Express) {
 
       const [existing] = await db.select().from(traderLicences).where(eq(traderLicences.id, id)).limit(1);
       if (!existing) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
-      if (!licenceYardAccessible(req, existing.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+      if (!(await licenceRowAccessible(req, existing))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
 
       const issuedNo = existing.licenceNo != null && String(existing.licenceNo).trim() !== "";
       const lmLinked = isLmLinkedLicence(existing);
@@ -3516,7 +3572,7 @@ export function registerTradersAssetsRoutes(app: Express) {
     try {
       const id = routeParamString(req.params.id);
       const [existing] = await db.select().from(traderLicences).where(eq(traderLicences.id, id)).limit(1);
-      if (!existing || !licenceYardAccessible(req, existing.yardId)) {
+      if (!existing || !(await licenceRowAccessible(req, existing))) {
         return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       }
       const issuedNo = existing.licenceNo != null && String(existing.licenceNo).trim() !== "";
@@ -3559,7 +3615,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       const body = req.body as Record<string, unknown>;
       const [existing] = await db.select().from(traderLicences).where(eq(traderLicences.id, id)).limit(1);
       if (!existing) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
-      if (!licenceYardAccessible(req, existing.yardId)) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
+      if (!(await licenceRowAccessible(req, existing))) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
 
       const issuedNo = existing.licenceNo != null && String(existing.licenceNo).trim() !== "";
       if (!issuedNo) {
@@ -3671,7 +3727,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       if (primaryLicenceId) {
         const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, primaryLicenceId)).limit(1);
-        if (!lic || !licenceYardAccessible(req, lic.yardId)) return res.json([]);
+        if (!lic || !(await licenceRowAccessible(req, lic))) return res.json([]);
       }
       let list =
         primaryLicenceId != null && primaryLicenceId !== ""
@@ -3697,8 +3753,8 @@ export function registerTradersAssetsRoutes(app: Express) {
       if (!primary) {
         return sendApiError(res, 400, "ASSISTANT_PRIMARY_NOT_FOUND", "Primary trader licence not found");
       }
-      if (!yardInScope(req, primary.yardId)) {
-        return sendApiError(res, 403, "M02_YARD_ACCESS_DENIED", "You do not have access to the primary licence yard");
+      if (!(await licenceRowAccessible(req, primary))) {
+        return sendApiError(res, 403, "M02_YARD_ACCESS_DENIED", "You do not have access to this primary licence");
       }
       if (primary.status !== "Active") {
         return sendApiError(
@@ -3708,12 +3764,13 @@ export function registerTradersAssetsRoutes(app: Express) {
           "Assistant can only be linked to an Active primary trader licence.",
         );
       }
-      if (ay !== primary.yardId) {
+      // Assistant yard must be the home yard or an Active mapped location for the primary licence.
+      if (ay !== primary.yardId && !(await licenceHasActiveMapping(primaryLicenceId, ay))) {
         return sendApiError(
           res,
           400,
           "ASSISTANT_YARD_MISMATCH",
-          "Assistant yard must match the primary trader licence yard.",
+          "Assistant yard must be the primary licence home yard or an Active mapped location.",
         );
       }
       const id = nanoid();
@@ -4919,13 +4976,21 @@ export function registerTradersAssetsRoutes(app: Express) {
       const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       if (traderLicenceId) {
         const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, traderLicenceId)).limit(1);
-        if (!lic || !licenceYardAccessible(req, lic.yardId)) return res.json([]);
+        if (!lic || !(await licenceRowAccessible(req, lic))) return res.json([]);
       }
       let list = traderLicenceId
         ? await db.select().from(traderBlockingLog).where(eq(traderBlockingLog.traderLicenceId, traderLicenceId)).orderBy(desc(traderBlockingLog.actionedAt))
         : await db.select().from(traderBlockingLog).orderBy(desc(traderBlockingLog.actionedAt));
       if (!traderLicenceId && scopedIds && scopedIds.length > 0) {
-        const licences = await db.select().from(traderLicences).where(inArray(traderLicences.yardId, scopedIds));
+        const mappedIds = await traderLicenceIdsWithActiveMappingInYards(scopedIds);
+        const licences = await db
+          .select({ id: traderLicences.id })
+          .from(traderLicences)
+          .where(
+            mappedIds.length > 0
+              ? or(inArray(traderLicences.id, mappedIds), inArray(traderLicences.yardId, scopedIds))
+              : inArray(traderLicences.yardId, scopedIds),
+          );
         const ok = new Set(licences.map((l) => l.id));
         list = list.filter((e) => ok.has(e.traderLicenceId));
       }
@@ -4942,7 +5007,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       const lid = String(body.traderLicenceId ?? "");
       const [lic] = await db.select().from(traderLicences).where(eq(traderLicences.id, lid)).limit(1);
       if (!lic) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
-      if (!licenceYardAccessible(req, lic.yardId))
+      if (!(await licenceRowAccessible(req, lic)))
         return sendApiError(res, 403, "LICENCE_YARD_ACCESS_DENIED", "You do not have access to this licence's yard");
       const id = nanoid();
       await db.insert(traderBlockingLog).values({

@@ -44,6 +44,21 @@ export async function licenceAccessibleViaMappings(
   return rows.length > 0;
 }
 
+/** Licence IDs that have an Active mapping in any of the given yards (secondary or home mapping rows). */
+export async function traderLicenceIdsWithActiveMappingInYards(yardIds: string[]): Promise<string[]> {
+  if (yardIds.length === 0) return [];
+  const rows = await db
+    .select({ traderLicenceId: traderLicenceLocationMappings.traderLicenceId })
+    .from(traderLicenceLocationMappings)
+    .where(
+      and(
+        eq(traderLicenceLocationMappings.status, "Active"),
+        inArray(traderLicenceLocationMappings.yardId, yardIds),
+      ),
+    );
+  return [...new Set(rows.map((r) => r.traderLicenceId))];
+}
+
 export async function listMappedYardsForLicence(traderLicenceId: string): Promise<LicenceMappedYardDto[]> {
   const rows = await db
     .select({
