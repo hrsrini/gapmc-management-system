@@ -4,6 +4,7 @@ import {
   gaplmbBankAccountYardMappingLog,
   gaplmbBankAccountYards,
   users,
+  yards,
 } from "@shared/db-schema";
 import { db } from "./db";
 
@@ -15,6 +16,17 @@ function nowIso(): string {
 
 function mappingLabel(yardIds: string[]): string {
   return JSON.stringify(yardIds.slice().sort());
+}
+
+/** Empty or every current yard → [] so deposit lookup treats the account as All Locations. */
+export function normalizeYardIdsForAllLocations(selected: string[], allYardIds: string[]): string[] {
+  const uniq = Array.from(new Set(selected.map((y) => String(y).trim()).filter(Boolean)));
+  if (uniq.length === 0) return [];
+  if (allYardIds.length === 0) return uniq;
+  if (uniq.length < allYardIds.length) return uniq;
+  const set = new Set(uniq);
+  if (allYardIds.every((id) => set.has(id))) return [];
+  return uniq;
 }
 
 export async function getBankAccountYardIds(bankAccountId: string): Promise<string[]> {
@@ -63,10 +75,11 @@ export async function recordYardMappingChanges(args: {
 
   const remarks = args.remarks?.trim() || null;
 
+  // [] means All Locations — narrowing to specific yards is Modify, not a fresh Link
   if (args.previousYardIds.length === 0 && args.newYardIds.length > 0 && removed.length === 0) {
     await insertMappingLog({
       bankAccountId: args.bankAccountId,
-      actionType: "Link",
+      actionType: "Modify",
       previousYardIds: args.previousYardIds,
       newYardIds: args.newYardIds,
       changedBy: args.changedBy,
@@ -137,7 +150,11 @@ export async function syncBankAccountYardMappings(args: {
   remarks?: string | null;
 }): Promise<{ previousYardIds: string[]; newYardIds: string[] }> {
   const previousYardIds = await getBankAccountYardIds(args.bankAccountId);
-  const newYardIds = Array.from(new Set(args.newYardIds.map((y) => String(y).trim()).filter(Boolean)));
+  const allYardRows = await db.select({ id: yards.id }).from(yards);
+  const newYardIds = normalizeYardIdsForAllLocations(
+    args.newYardIds,
+    allYardRows.map((y) => y.id),
+  );
 
   const prevKey = mappingLabel(previousYardIds);
   const nextKey = mappingLabel(newYardIds);

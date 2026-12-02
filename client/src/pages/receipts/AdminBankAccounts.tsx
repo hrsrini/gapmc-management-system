@@ -1,12 +1,21 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "@/components/layout/AppShell";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ClientDataGrid } from "@/components/reports/ClientDataGrid";
 import type { ReportTableColumn } from "@/components/reports/ReportDataTable";
 import {
@@ -18,7 +27,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useYardLabels } from "@/hooks/useYardLabels";
-import { Landmark, Loader2, Plus, History, MapPin } from "lucide-react";
+import { FileSpreadsheet, FileText, History, Landmark, Loader2, MapPin, Plus, RotateCcw } from "lucide-react";
 import { formatApiDateOrDateTime } from "@/lib/dateFormat";
 
 interface BankAccountRow {
@@ -49,19 +58,59 @@ interface MappingHistoryRow {
   changedAt: string;
 }
 
+const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+/** Empty or every current yard selected → persist [] (= All Locations, including future yards). */
+function normalizeYardIdsForAllLocations(selected: string[], allYardIds: string[]): string[] {
+  if (selected.length === 0) return [];
+  if (allYardIds.length === 0) return selected;
+  if (selected.length < allYardIds.length) return selected;
+  const set = new Set(selected);
+  if (allYardIds.every((id) => set.has(id))) return [];
+  return selected;
+}
+
+async function downloadBlob(url: string, fallbackName: string) {
+  const res = await fetch(url, { credentials: "include" });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as { error?: string }).error ?? res.statusText);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const match = /filename="([^"]+)"/.exec(cd);
+  const filename = match?.[1] ?? fallbackName;
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
 export default function AdminBankAccounts() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [bankName, setBankName] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
-  const [ifscCode, setIfscCode] = useState("");
+  const [bankName, setBankName] = useState("");
   const [branch, setBranch] = useState("");
+  const [ifscCode, setIfscCode] = useState("");
   const [yardIds, setYardIds] = useState<string[]>([]);
+  const [createStatus, setCreateStatus] = useState<"Active" | "Inactive">("Active");
   const [createRemarks, setCreateRemarks] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [manageAccount, setManageAccount] = useState<BankAccountRow | null>(null);
   const [manageYardIds, setManageYardIds] = useState<string[]>([]);
   const [manageRemarks, setManageRemarks] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"All" | "Active" | "Inactive">("All");
+  const listQRef = useRef("");
+  const [exporting, setExporting] = useState<"xlsx" | "pdf" | null>(null);
+  const onSearchDraftChange = useCallback((q: string) => {
+    listQRef.current = q;
+  }, []);
 
   const { data: list = [], isLoading } = useQuery<BankAccountRow[]>({
     queryKey: ["/api/ioms/receipt-deposits/bank-accounts/all"],
@@ -81,54 +130,88 @@ export default function AdminBankAccounts() {
     enabled: Boolean(historyId),
   });
 
+  const resetForm = () => {
+    setAccountNumber("");
+    setBankName("");
+    setBranch("");
+    setIfscCode("");
+    setYardIds([]);
+    setCreateStatus("Active");
+    setCreateRemarks("");
+    setFieldErrors({});
+  };
+
+  const validateForm = (): boolean => {
+    const next: Record<string, string> = {};
+    const acct = accountNumber.trim();
+    const bank = bankName.trim();
+    const br = branch.trim();
+    const ifsc = ifscCode.trim().toUpperCase();
+    if (!acct) next.accountNumber = "Account No. is required";
+    else if (!/^\d+$/.test(acct)) next.accountNumber = "Account No. must contain digits only";
+    if (!bank) next.bankName = "Bank Name is required";
+    if (!br) next.branch = "Branch Name is required";
+    if (!ifsc) next.ifscCode = "IFSC Code is required";
+    else if (!IFSC_RE.test(ifsc)) next.ifscCode = "IFSC must be 4 letters, 0, then 6 letters or digits";
+    setFieldErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
   const createMutation = useMutation({
     mutationFn: async () => {
+      if (!validateForm()) throw new Error("Please correct the highlighted fields.");
       const res = await fetch("/api/ioms/receipt-deposits/bank-accounts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
-          bankName,
-          accountNumber,
-          ifscCode,
-          branch,
-          yardIds,
+          bankName: bankName.trim(),
+          accountNumber: accountNumber.trim(),
+          ifscCode: ifscCode.trim().toUpperCase(),
+          branch: branch.trim(),
+          yardIds: normalizeYardIdsForAllLocations(
+            yardIds,
+            yards.map((y) => y.id),
+          ),
           roleTiers: [],
-          isActive: true,
+          isActive: createStatus === "Active",
           remarks: createRemarks.trim() || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error((data as { message?: string }).message ?? res.statusText);
+      if (!res.ok) throw new Error((data as { error?: string; message?: string }).error ?? (data as { message?: string }).message ?? res.statusText);
       return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/receipt-deposits/bank-accounts/all"] });
-      toast({ title: "Bank account added" });
-      setBankName("");
-      setAccountNumber("");
-      setIfscCode("");
-      setBranch("");
-      setYardIds([]);
-      setCreateRemarks("");
+      toast({ title: "Bank account saved" });
+      resetForm();
     },
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
   });
 
   const toggleActive = useMutation({
     mutationFn: async ({ id, isActive }: { id: string; isActive: boolean }) => {
-      const row = list.find((a) => a.id === id);
       const res = await fetch(`/api/ioms/receipt-deposits/bank-accounts/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ ...row, isActive }),
+        body: JSON.stringify({ isActive }),
       });
-      if (!res.ok) throw new Error("Update failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          (data as { error?: string; message?: string }).error ??
+            (data as { message?: string }).message ??
+            "Update failed",
+        );
+      }
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/receipt-deposits/bank-accounts/all"] });
+      toast({ title: vars.isActive ? "Account activated" : "Account deactivated" });
     },
+    onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
   });
 
   const saveYardMappings = useMutation({
@@ -139,12 +222,15 @@ export default function AdminBankAccounts() {
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
-          yardIds: manageYardIds,
+          yardIds: normalizeYardIdsForAllLocations(
+            manageYardIds,
+            yards.map((y) => y.id),
+          ),
           remarks: manageRemarks.trim() || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error((data as { message?: string }).message ?? res.statusText);
+      if (!res.ok) throw new Error((data as { error?: string; message?: string }).error ?? (data as { message?: string }).message ?? res.statusText);
       return data;
     },
     onSuccess: () => {
@@ -161,21 +247,15 @@ export default function AdminBankAccounts() {
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
   });
 
-  const yardLabel = useMemo(() => {
+  const yardNameOnly = useMemo(() => {
     const m: Record<string, string> = {};
-    for (const y of yardLabels) {
+    for (const y of [...yardLabels, ...yards]) {
       const name = String(y.name ?? "").trim();
-      const code = String(y.code ?? "").trim();
-      if (y.id && (name || code)) m[y.id] = name && code ? `${name} (${code})` : name || code;
-    }
-    for (const y of yards) {
-      if (m[y.id]) continue;
-      const name = String(y.name ?? "").trim();
-      const code = String(y.code ?? "").trim();
-      if (y.id && (name || code)) m[y.id] = name && code ? `${name} (${code})` : name || code;
+      if (y.id && name) m[y.id] = name;
     }
     return m;
   }, [yardLabels, yards]);
+
   const yardCode = useMemo(
     () =>
       Object.fromEntries(
@@ -184,61 +264,145 @@ export default function AdminBankAccounts() {
     [yardLabels, yards],
   );
 
-  const formatMappingList = (ids: string[]) => {
-    if (ids.length === 0) return "All yards";
-    return ids.map((id) => yardLabel[id] ?? yardCode[id] ?? getYardName(id)).join(", ");
+  const locationLabel = (ids: string[]) => {
+    if (ids.length === 0) return "All Locations";
+    if (yards.length > 0 && ids.length >= yards.length) {
+      const set = new Set(ids);
+      if (yards.every((y) => set.has(y.id))) return "All Locations";
+    }
+    return ids.map((id) => yardNameOnly[id] ?? getYardName(id)).join(", ");
   };
 
+  /** History keeps full ID lists distinct from [] so normalize DeLink is readable. */
+  const formatMappingHistoryList = (ids: string[]) => {
+    if (ids.length === 0) return "All Locations";
+    return ids.map((id) => yardNameOnly[id] ?? getYardName(id)).join(", ");
+  };
+
+  const filteredList = useMemo(() => {
+    if (statusFilter === "Active") return list.filter((a) => a.isActive);
+    if (statusFilter === "Inactive") return list.filter((a) => !a.isActive);
+    return list;
+  }, [list, statusFilter]);
+
   const columns: ReportTableColumn[] = [
-    { key: "bankName", header: "Bank" },
-    { key: "accountNumber", header: "Account no." },
-    { key: "ifscCode", header: "IFSC" },
-    { key: "yardsLabel", header: "Yards" },
-    { key: "_active", header: "Active" },
+    { key: "accountNumber", header: "Account No.", sortField: "_accountNumberRaw" },
+    { key: "bankName", header: "Bank Name" },
+    { key: "branchName", header: "Branch Name", sortField: "_branchRaw" },
+    { key: "ifscCode", header: "IFSC Code", sortField: "_ifscRaw" },
+    { key: "_locations", header: "Mapped to Locations" },
+    { key: "_status", header: "Status" },
     { key: "_actions", header: "Actions" },
   ];
 
   const sourceRows = useMemo(
     () =>
-      list.map((a) => ({
-        id: a.id,
-        bankName: a.bankName,
-        accountNumber: a.accountNumber,
-        ifscCode: a.ifscCode ?? "—",
-        yardsLabel: a.yardIds.length ? a.yardIds.map((y) => yardLabel[y] ?? getYardName(y)).join(", ") : "All yards",
-        _active: a.isActive ? "Yes" : "No",
-        _actions: (
-          <div className="flex flex-wrap gap-1">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setManageAccount(a);
-                setManageYardIds([...a.yardIds]);
-                setManageRemarks("");
-              }}
-            >
-              <MapPin className="h-3.5 w-3.5 mr-1" />
-              Manage yards
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => toggleActive.mutate({ id: a.id, isActive: !a.isActive })}
-            >
-              {a.isActive ? "Deactivate" : "Activate"}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setHistoryId(a.id)}>
-              <History className="h-3.5 w-3.5 mr-1" />
-              History
-            </Button>
-          </div>
-        ),
-      })),
-    [list, yardLabel, getYardName, toggleActive],
+      filteredList.map((a) => {
+        const locLabel = locationLabel(a.yardIds);
+        const locIds = a.yardIds;
+        const showAll = locLabel === "All Locations";
+        return {
+          id: a.id,
+          accountNumber: <span className="font-semibold tabular-nums">{a.accountNumber}</span>,
+          bankName: a.bankName,
+          branchName: a.branch?.trim() || "—",
+          ifscCode: (a.ifscCode ?? "—").toString().toUpperCase(),
+          _locations: showAll ? (
+            <Badge variant="secondary">All Locations</Badge>
+          ) : (
+            <div className="flex flex-wrap gap-1">
+              {locIds.map((id) => (
+                <Badge key={id} variant="outline" className="font-normal">
+                  {yardNameOnly[id] ?? getYardName(id)}
+                </Badge>
+              ))}
+            </div>
+          ),
+          _status: a.isActive ? (
+            <Badge className="bg-emerald-600 hover:bg-emerald-600">Active</Badge>
+          ) : (
+            <Badge variant="secondary">Inactive</Badge>
+          ),
+          _actions: (
+            <div className="flex flex-wrap gap-1">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setManageAccount(a);
+                  // [] means All Locations — show every yard checked for editing
+                  setManageYardIds(
+                    a.yardIds.length === 0 ? yards.map((y) => y.id) : [...a.yardIds],
+                  );
+                  setManageRemarks("");
+                }}
+              >
+                <MapPin className="h-3.5 w-3.5 mr-1" />
+                Manage yards
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const next = !a.isActive;
+                  const ok = window.confirm(
+                    next
+                      ? `Activate account ${a.accountNumber}?`
+                      : `Deactivate account ${a.accountNumber}?`,
+                  );
+                  if (!ok) return;
+                  toggleActive.mutate({ id: a.id, isActive: next });
+                }}
+              >
+                {a.isActive ? "Deactivate" : "Activate"}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setHistoryId(a.id)}>
+                <History className="h-3.5 w-3.5 mr-1" />
+                History
+              </Button>
+            </div>
+          ),
+          // plain strings for search
+          _accountNumberRaw: a.accountNumber,
+          _bankNameRaw: a.bankName,
+          _branchRaw: a.branch ?? "",
+          _ifscRaw: a.ifscCode ?? "",
+        };
+      }),
+    [filteredList, yardNameOnly, getYardName, toggleActive, yards],
   );
 
+  const runExport = async (format: "xlsx" | "pdf") => {
+    setExporting(format);
+    try {
+      const u = new URL("/api/ioms/receipt-deposits/bank-accounts/all", window.location.origin);
+      u.searchParams.set("format", format);
+      u.searchParams.set("status", statusFilter);
+      const q = listQRef.current.trim();
+      if (q) u.searchParams.set("q", q);
+      const stamp = new Date().toLocaleDateString("en-GB").split("/").join("-");
+      await downloadBlob(
+        u.pathname + u.search,
+        `Bank_Account_Yard_Mapping_${stamp}.${format === "pdf" ? "pdf" : "xlsx"}`,
+      );
+    } catch (e) {
+      toast({
+        title: "Export failed",
+        description: e instanceof Error ? e.message : "Could not export",
+        variant: "destructive",
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const historyAccount = list.find((a) => a.id === historyId);
+  const formValid =
+    Boolean(accountNumber.trim()) &&
+    Boolean(bankName.trim()) &&
+    Boolean(branch.trim()) &&
+    IFSC_RE.test(ifscCode.trim().toUpperCase()) &&
+    /^\d+$/.test(accountNumber.trim());
 
   return (
     <AppShell
@@ -247,87 +411,207 @@ export default function AdminBankAccounts() {
         { label: "Bank Account – Yard Mapping" },
       ]}
     >
-      <Card className="mb-4">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Plus className="h-5 w-5" />
-            Add bank account (FR-RCP-010)
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-2">
-          <div className="space-y-1">
-            <Label>Bank name</Label>
-            <Input value={bankName} onChange={(e) => setBankName(e.target.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label>Account number</Label>
-            <Input value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label>IFSC</Label>
-            <Input value={ifscCode} onChange={(e) => setIfscCode(e.target.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label>Branch</Label>
-            <Input value={branch} onChange={(e) => setBranch(e.target.value)} />
-          </div>
-          <div className="space-y-1 md:col-span-2">
-            <Label>Yards (empty = all)</Label>
-            <div className="flex flex-wrap gap-2">
-              {yards.map((y) => (
-                <label key={y.id} className="flex items-center gap-1 text-sm">
-                  <Checkbox
-                    checked={yardIds.includes(y.id)}
-                    onCheckedChange={(c) =>
-                      setYardIds((prev) => (c ? [...prev, y.id] : prev.filter((id) => id !== y.id)))
-                    }
-                  />
-                  {y.code}
-                </label>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1 md:col-span-2">
-            <Label>Remarks (optional)</Label>
-            <Textarea
-              value={createRemarks}
-              onChange={(e) => setCreateRemarks(e.target.value)}
-              rows={2}
-              placeholder="Reason for initial yard mapping"
-            />
-          </div>
-          <div className="md:col-span-2 flex justify-end">
-            <Button
-              disabled={createMutation.isPending || !bankName.trim() || !accountNumber.trim()}
-              onClick={() => createMutation.mutate()}
-            >
-              {createMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save account"}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+      <div className="space-y-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <Landmark className="h-6 w-6" />
+            Bank Account – Yard Mapping
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Map each bank account to the locations that may use it, and keep its status up to date.
+          </p>
+        </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Landmark className="h-5 w-5" />
-            Bank Account – Yard Mapping Management
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <Loader2 className="h-6 w-6 animate-spin" />
-          ) : (
-            <ClientDataGrid
-              columns={columns}
-              sourceRows={sourceRows}
-              defaultSortKey="bankName"
-              defaultSortDir="asc"
-              emptyMessage="No bank accounts."
-            />
-          )}
-        </CardContent>
-      </Card>
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <Plus className="h-5 w-5" />
+              Add bank account
+            </CardTitle>
+            <CardDescription>Fields marked * are required</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1">
+                <Label htmlFor="ba-acct">Account No. *</Label>
+                <Input
+                  id="ba-acct"
+                  inputMode="numeric"
+                  value={accountNumber}
+                  onChange={(e) => setAccountNumber(e.target.value.replace(/[^\d]/g, ""))}
+                  aria-invalid={Boolean(fieldErrors.accountNumber)}
+                />
+                {fieldErrors.accountNumber ? (
+                  <p className="text-xs text-destructive">{fieldErrors.accountNumber}</p>
+                ) : null}
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="ba-bank">Bank Name *</Label>
+                <Input
+                  id="ba-bank"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.bankName)}
+                />
+                {fieldErrors.bankName ? <p className="text-xs text-destructive">{fieldErrors.bankName}</p> : null}
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="ba-branch">Branch Name *</Label>
+                <Input
+                  id="ba-branch"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.branch)}
+                />
+                {fieldErrors.branch ? <p className="text-xs text-destructive">{fieldErrors.branch}</p> : null}
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="ba-ifsc">IFSC Code *</Label>
+                <Input
+                  id="ba-ifsc"
+                  value={ifscCode}
+                  maxLength={11}
+                  onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
+                  aria-invalid={Boolean(fieldErrors.ifscCode)}
+                  className="uppercase"
+                />
+                {fieldErrors.ifscCode ? <p className="text-xs text-destructive">{fieldErrors.ifscCode}</p> : null}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Mapped to Locations (leave all unchecked, or tick every location, to map to All Locations)</Label>
+              <div className="flex flex-wrap gap-x-4 gap-y-2 rounded-md border bg-muted/20 p-3">
+                {yards.map((y) => (
+                  <label key={y.id} className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={yardIds.includes(y.id)}
+                      onCheckedChange={(c) =>
+                        setYardIds((prev) => (c ? [...prev, y.id] : prev.filter((id) => id !== y.id)))
+                      }
+                    />
+                    {y.name || y.code}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Status *</Label>
+              <RadioGroup
+                value={createStatus}
+                onValueChange={(v) => setCreateStatus(v as "Active" | "Inactive")}
+                className="flex flex-wrap gap-4"
+              >
+                <label className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem value="Active" id="ba-status-active" />
+                  Active
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem value="Inactive" id="ba-status-inactive" />
+                  Inactive
+                </label>
+              </RadioGroup>
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor="ba-remarks">Remarks (optional)</Label>
+              <Textarea
+                id="ba-remarks"
+                value={createRemarks}
+                onChange={(e) => setCreateRemarks(e.target.value)}
+                rows={2}
+                placeholder="Reason for the initial mapping"
+              />
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" onClick={resetForm}>
+                <RotateCcw className="h-4 w-4 mr-1" />
+                Reset
+              </Button>
+              <Button
+                disabled={createMutation.isPending || !formValid}
+                onClick={() => createMutation.mutate()}
+              >
+                {createMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save account"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-lg">Bank Account – Yard Mapping Management</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <span className="text-sm text-muted-foreground">Status</span>
+              <Select
+                value={statusFilter}
+                onValueChange={(v) => setStatusFilter(v as "All" | "Active" | "Inactive")}
+              >
+                <SelectTrigger className="w-[140px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All">All</SelectItem>
+                  <SelectItem value="Active">Active</SelectItem>
+                  <SelectItem value="Inactive">Inactive</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {isLoading ? (
+              <Loader2 className="h-6 w-6 animate-spin" />
+            ) : (
+              <ClientDataGrid
+                columns={columns}
+                sourceRows={sourceRows}
+                searchKeys={["_accountNumberRaw", "_bankNameRaw", "_branchRaw", "_ifscRaw"]}
+                searchPlaceholder="Search Account No., Bank, Branch, IFSC…"
+                defaultSortKey="bankName"
+                defaultSortDir="asc"
+                resetPageDependency={statusFilter}
+                emptyMessage="No bank accounts."
+                layout="fit"
+                onSearchDraftChange={onSearchDraftChange}
+                toolbarExtra={
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={exporting !== null}
+                      onClick={() => runExport("xlsx")}
+                    >
+                      {exporting === "xlsx" ? (
+                        <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                      ) : (
+                        <FileSpreadsheet className="h-4 w-4 mr-1" />
+                      )}
+                      Export to Excel
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={exporting !== null}
+                      onClick={() => runExport("pdf")}
+                    >
+                      {exporting === "pdf" ? (
+                        <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                      ) : (
+                        <FileText className="h-4 w-4 mr-1" />
+                      )}
+                      Export to PDF
+                    </Button>
+                  </div>
+                }
+              />
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       <Dialog open={Boolean(manageAccount)} onOpenChange={(o) => !o && setManageAccount(null)}>
         <DialogContent className="max-w-lg">
@@ -338,9 +622,10 @@ export default function AdminBankAccounts() {
             <div className="space-y-4 text-sm">
               <p className="text-muted-foreground">
                 {manageAccount.bankName} — {manageAccount.accountNumber}
+                {manageAccount.branch ? ` · ${manageAccount.branch}` : ""}
               </p>
               <div className="space-y-2">
-                <Label>Linked yards (empty = all yards)</Label>
+                <Label>Linked locations (all checked, or none, saves as All Locations)</Label>
                 <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto border rounded-md p-2">
                   {yards.map((y) => (
                     <label key={y.id} className="flex items-center gap-1">
@@ -352,7 +637,7 @@ export default function AdminBankAccounts() {
                           )
                         }
                       />
-                      {y.code}
+                      {y.name || y.code}
                     </label>
                   ))}
                 </div>
@@ -413,10 +698,10 @@ export default function AdminBankAccounts() {
                       <td className="py-2 pr-2">{h.changedByName ?? "—"}</td>
                       <td className="py-2 pr-2 font-medium">
                         {h.actionType}
-                        {h.yardId ? ` (${yardCode[h.yardId] || getYardName(h.yardId)})` : ""}
+                        {h.yardId ? ` (${yardNameOnly[h.yardId] || yardCode[h.yardId] || getYardName(h.yardId)})` : ""}
                       </td>
-                      <td className="py-2 pr-2 text-muted-foreground">{formatMappingList(h.previousMapping)}</td>
-                      <td className="py-2 pr-2">{formatMappingList(h.newMapping)}</td>
+                      <td className="py-2 pr-2 text-muted-foreground">{formatMappingHistoryList(h.previousMapping)}</td>
+                      <td className="py-2 pr-2">{formatMappingHistoryList(h.newMapping)}</td>
                       <td className="py-2 text-muted-foreground">{h.remarks ?? "—"}</td>
                     </tr>
                   ))}

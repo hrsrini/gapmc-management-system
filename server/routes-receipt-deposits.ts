@@ -79,6 +79,44 @@ export function registerReceiptDepositRoutes(app: Express) {
       if (!tiers.includes("ADMIN") && !tiers.includes("DA")) {
         return sendApiError(res, 403, "FORBIDDEN", "Admin or DA required");
       }
+      const format = String(req.query.format ?? "json").trim().toLowerCase();
+      if (format === "xlsx" || format === "excel" || format === "pdf") {
+        const {
+          buildBankAccountYardMappingExport,
+          buildBankAccountYardMappingXlsxBuffer,
+          generateBankAccountYardMappingPdf,
+          bankAccountYardMappingExportFileStamp,
+        } = await import("./bank-account-yard-mapping-report");
+        const statusRaw = String(req.query.status ?? "All").trim();
+        const status =
+          statusRaw === "Active" || statusRaw === "Inactive" ? statusRaw : ("All" as const);
+        const payload = await buildBankAccountYardMappingExport({
+          q: req.query.q != null ? String(req.query.q) : undefined,
+          status,
+          generatedBy: req.user?.name ?? req.user?.id ?? "System",
+        });
+        const stamp = bankAccountYardMappingExportFileStamp();
+        if (format === "pdf") {
+          const buffer = await generateBankAccountYardMappingPdf(payload);
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader(
+            "Content-Disposition",
+            `attachment; filename="Bank_Account_Yard_Mapping_${stamp}.pdf"`,
+          );
+          return res.send(buffer);
+        }
+        const buf = await buildBankAccountYardMappingXlsxBuffer(payload);
+        res.setHeader(
+          "Content-Type",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        );
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="Bank_Account_Yard_Mapping_${stamp}.xlsx"`,
+        );
+        return res.send(buf);
+      }
+
       const rows = await db.select().from(gaplmbBankAccounts).orderBy(desc(gaplmbBankAccounts.updatedAt));
       const yardLinks = await db.select().from(gaplmbBankAccountYards);
       const roleLinks = await db.select().from(gaplmbBankAccountRoles);
@@ -104,8 +142,34 @@ export function registerReceiptDepositRoutes(app: Express) {
       const body = req.body as Record<string, unknown>;
       const bankName = String(body.bankName ?? "").trim();
       const accountNumber = String(body.accountNumber ?? "").trim();
-      if (!bankName || !accountNumber) {
-        return sendApiError(res, 400, "BANK_ACCOUNT_FIELDS", "bankName and accountNumber are required");
+      const branch = String(body.branch ?? "").trim();
+      const ifscRaw = String(body.ifscCode ?? "").trim().toUpperCase();
+      if (!bankName || !accountNumber || !branch || !ifscRaw) {
+        return sendApiError(
+          res,
+          400,
+          "BANK_ACCOUNT_FIELDS",
+          "Account No., Bank Name, Branch Name and IFSC Code are required",
+        );
+      }
+      if (!/^\d+$/.test(accountNumber)) {
+        return sendApiError(res, 400, "BANK_ACCOUNT_NUMBER", "Account No. must contain digits only");
+      }
+      if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifscRaw)) {
+        return sendApiError(
+          res,
+          400,
+          "BANK_IFSC_INVALID",
+          "IFSC must be 11 characters: 4 letters, 0, then 6 letters or digits",
+        );
+      }
+      const [dup] = await db
+        .select({ id: gaplmbBankAccounts.id })
+        .from(gaplmbBankAccounts)
+        .where(eq(gaplmbBankAccounts.accountNumber, accountNumber))
+        .limit(1);
+      if (dup) {
+        return sendApiError(res, 400, "BANK_ACCOUNT_DUPLICATE", "Account No. must be unique");
       }
       const id = nanoid();
       const ts = nowIso();
@@ -113,8 +177,8 @@ export function registerReceiptDepositRoutes(app: Express) {
         id,
         bankName,
         accountNumber,
-        ifscCode: body.ifscCode ? String(body.ifscCode).trim() : null,
-        branch: body.branch ? String(body.branch).trim() : null,
+        ifscCode: ifscRaw,
+        branch,
         isActive: body.isActive !== false,
         createdBy: req.user?.id ?? null,
         createdAt: ts,
@@ -123,12 +187,13 @@ export function registerReceiptDepositRoutes(app: Express) {
       const yardIds = Array.isArray(body.yardIds) ? body.yardIds.map(String) : [];
       const roleTiers = Array.isArray(body.roleTiers) ? body.roleTiers.map(String) : [];
       const remarks = body.remarks ? String(body.remarks).trim() : null;
-      await syncBankAccountYardMappings({
+      const synced = await syncBankAccountYardMappings({
         bankAccountId: id,
         newYardIds: yardIds,
         changedBy: req.user?.id ?? null,
         remarks: remarks || "Initial bank account setup",
       });
+      const yardIdsAfter = synced.newYardIds;
       for (const r of roleTiers) {
         await db.insert(gaplmbBankAccountRoles).values({ bankAccountId: id, roleTier: r });
       }
@@ -137,11 +202,16 @@ export function registerReceiptDepositRoutes(app: Express) {
         await saveBankAccountVersionSnapshot({
           bankAccountId: id,
           changedBy: req.user?.id ?? null,
-          snapshot: { ...row, yardIds, roleTiers },
+          snapshot: { ...row, yardIds: yardIdsAfter, roleTiers },
         });
       }
-      writeAuditLog(req, { module: "Receipts", action: "Create", recordId: id, afterValue: row }).catch(() => {});
-      res.status(201).json({ ...row, yardIds, roleTiers });
+      writeAuditLog(req, {
+        module: "Receipts",
+        action: "Create",
+        recordId: id,
+        afterValue: { ...row, yardIds: yardIdsAfter, roleTiers },
+      }).catch(() => {});
+      res.status(201).json({ ...row, yardIds: yardIdsAfter, roleTiers });
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to create bank account");
@@ -159,11 +229,65 @@ export function registerReceiptDepositRoutes(app: Express) {
       if (!existing) return sendApiError(res, 404, "NOT_FOUND", "Bank account not found");
       const body = req.body as Record<string, unknown>;
       const updates: Record<string, unknown> = { updatedAt: nowIso() };
-      if (body.bankName !== undefined) updates.bankName = String(body.bankName).trim();
-      if (body.accountNumber !== undefined) updates.accountNumber = String(body.accountNumber).trim();
-      if (body.ifscCode !== undefined) updates.ifscCode = body.ifscCode ? String(body.ifscCode).trim() : null;
-      if (body.branch !== undefined) updates.branch = body.branch ? String(body.branch).trim() : null;
+      if (body.bankName !== undefined) {
+        const bankName = String(body.bankName).trim();
+        if (!bankName) {
+          return sendApiError(res, 400, "BANK_ACCOUNT_FIELDS", "Bank Name is required");
+        }
+        updates.bankName = bankName;
+      }
+      if (body.accountNumber !== undefined) {
+        const accountNumber = String(body.accountNumber).trim();
+        if (!accountNumber) {
+          return sendApiError(res, 400, "BANK_ACCOUNT_FIELDS", "Account No. is required");
+        }
+        if (!/^\d+$/.test(accountNumber)) {
+          return sendApiError(res, 400, "BANK_ACCOUNT_NUMBER", "Account No. must contain digits only");
+        }
+        if (accountNumber !== existing.accountNumber) {
+          const [dup] = await db
+            .select({ id: gaplmbBankAccounts.id })
+            .from(gaplmbBankAccounts)
+            .where(eq(gaplmbBankAccounts.accountNumber, accountNumber))
+            .limit(1);
+          if (dup) {
+            return sendApiError(res, 400, "BANK_ACCOUNT_DUPLICATE", "Account No. must be unique");
+          }
+        }
+        updates.accountNumber = accountNumber;
+      }
+      if (body.ifscCode !== undefined) {
+        const ifscRaw = String(body.ifscCode ?? "").trim().toUpperCase();
+        if (!ifscRaw) {
+          return sendApiError(res, 400, "BANK_ACCOUNT_FIELDS", "IFSC Code is required");
+        }
+        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifscRaw)) {
+          return sendApiError(
+            res,
+            400,
+            "BANK_IFSC_INVALID",
+            "IFSC must be 11 characters: 4 letters, 0, then 6 letters or digits",
+          );
+        }
+        updates.ifscCode = ifscRaw;
+      }
+      if (body.branch !== undefined) {
+        const branch = String(body.branch ?? "").trim();
+        if (!branch) {
+          return sendApiError(res, 400, "BANK_ACCOUNT_FIELDS", "Branch Name is required");
+        }
+        updates.branch = branch;
+      }
       if (body.isActive !== undefined) updates.isActive = Boolean(body.isActive);
+
+      const materialFieldChange =
+        body.bankName !== undefined ||
+        body.accountNumber !== undefined ||
+        body.ifscCode !== undefined ||
+        body.branch !== undefined ||
+        Array.isArray(body.yardIds) ||
+        Array.isArray(body.roleTiers);
+
       await db.update(gaplmbBankAccounts).set(updates as Record<string, string | boolean>).where(eq(gaplmbBankAccounts.id, id));
 
       let yardIdsAfter = await db
@@ -188,7 +312,7 @@ export function registerReceiptDepositRoutes(app: Express) {
         }
       }
       const [row] = await db.select().from(gaplmbBankAccounts).where(eq(gaplmbBankAccounts.id, id)).limit(1);
-      if (row) {
+      if (row && materialFieldChange) {
         const roleLinks = await db
           .select()
           .from(gaplmbBankAccountRoles)

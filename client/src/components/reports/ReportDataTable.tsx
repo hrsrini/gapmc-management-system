@@ -47,6 +47,10 @@ interface ReportDataTableProps {
   emptyMessage?: string;
   /** See ClientDataGrid.layout */
   layout?: "scroll" | "fit";
+  /** Extra controls rendered on the search / rows-per-page toolbar row. */
+  toolbarExtra?: ReactNode;
+  /** Fires on every keystroke in the search box (before debounce applies to params). */
+  onSearchDraftChange?: (q: string) => void;
 }
 
 function cellContent(row: Record<string, unknown>, key: string): ReactNode {
@@ -80,25 +84,35 @@ export function ReportDataTable({
   debounceMs = 350,
   emptyMessage = "No records found",
   layout = "scroll",
+  toolbarExtra,
+  onSearchDraftChange,
 }: ReportDataTableProps) {
   const [draftQ, setDraftQ] = useState(params.q);
   const topScrollRef = useRef<HTMLDivElement>(null);
   const mainScrollRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const [scrollWidth, setScrollWidth] = useState(0);
+  const onParamsChangeRef = useRef(onParamsChange);
+  onParamsChangeRef.current = onParamsChange;
+  const onSearchDraftChangeRef = useRef(onSearchDraftChange);
+  onSearchDraftChangeRef.current = onSearchDraftChange;
 
   useEffect(() => {
     setDraftQ(params.q);
   }, [params.q]);
 
   useEffect(() => {
+    onSearchDraftChangeRef.current?.(draftQ);
+  }, [draftQ]);
+
+  useEffect(() => {
     const t = window.setTimeout(() => {
       if (draftQ !== params.q) {
-        onParamsChange({ q: draftQ, page: 1 });
+        onParamsChangeRef.current({ q: draftQ, page: 1 });
       }
     }, debounceMs);
     return () => window.clearTimeout(t);
-  }, [draftQ, debounceMs, onParamsChange, params.q]);
+  }, [draftQ, debounceMs, params.q]);
 
   useLayoutEffect(() => {
     const el = tableRef.current;
@@ -192,6 +206,7 @@ export function ReportDataTable({
               <SelectItem value="all">All</SelectItem>
             </SelectContent>
           </Select>
+          {toolbarExtra}
         </div>
       </div>
 
@@ -290,16 +305,25 @@ export function ReportDataTable({
             ) : (
               rows.map((row, i) => (
                 <tr key={String(row.id ?? i)} className="border-b transition-colors hover:bg-muted/50">
-                  {columns.map((c) => (
-                    <td
-                      key={c.key}
-                      className={layout === "scroll" ? "p-3 align-middle max-w-[320px]" : "p-3 align-top"}
-                    >
-                      <div className={layout === "scroll" ? "truncate whitespace-nowrap" : "whitespace-normal break-words"}>
-                        {cellContent(row, c.key)}
-                      </div>
-                    </td>
-                  ))}
+                  {columns.map((c) => {
+                    const raw = row[c.key];
+                    const rich = isValidElement(raw);
+                    const scrollClip = layout === "scroll" && !rich;
+                    return (
+                      <td
+                        key={c.key}
+                        className={scrollClip ? "p-3 align-middle max-w-[320px]" : "p-3 align-top"}
+                      >
+                        <div
+                          className={
+                            scrollClip ? "truncate whitespace-nowrap" : "whitespace-normal break-words"
+                          }
+                        >
+                          {cellContent(row, c.key)}
+                        </div>
+                      </td>
+                    );
+                  })}
                 </tr>
               ))
             )}

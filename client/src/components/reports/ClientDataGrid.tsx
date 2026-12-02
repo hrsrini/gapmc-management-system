@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { sliceClientReport } from "@/lib/clientReportSlice";
 import { ReportDataTable, type ReportPagedParams, type ReportTableColumn } from "./ReportDataTable";
 
@@ -21,6 +21,11 @@ export interface ClientDataGridProps {
    * - fit: constrain to container width (no horizontal scroll; cells wrap/truncate)
    */
   layout?: "scroll" | "fit";
+  toolbarExtra?: ReactNode;
+  /** Notify parent when search/sort/page params change (e.g. for export filters). */
+  onParamsChange?: (params: ReportPagedParams) => void;
+  /** Immediate search-box text (before debounce) — use for export URLs. */
+  onSearchDraftChange?: (q: string) => void;
 }
 
 /**
@@ -40,6 +45,9 @@ export function ClientDataGrid({
   emptyMessage,
   resetPageDependency,
   layout = "scroll",
+  toolbarExtra,
+  onParamsChange,
+  onSearchDraftChange,
 }: ClientDataGridProps) {
   const [params, setParams] = useState<ReportPagedParams>({
     page: 1,
@@ -48,14 +56,21 @@ export function ClientDataGrid({
     sortKey: defaultSortKey,
     sortDir: defaultSortDir,
   });
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
+  const onParamsChangeRef = useRef(onParamsChange);
+  onParamsChangeRef.current = onParamsChange;
 
   const mergeParams = useCallback((next: Partial<ReportPagedParams>) => {
-    setParams((s) => ({ ...s, ...next }));
+    const merged = { ...paramsRef.current, ...next };
+    paramsRef.current = merged;
+    setParams(merged);
+    onParamsChangeRef.current?.(merged);
   }, []);
 
   useEffect(() => {
-    setParams((p) => ({ ...p, page: 1 }));
-  }, [resetPageDependency]);
+    mergeParams({ page: 1 });
+  }, [resetPageDependency, mergeParams]);
 
   const { rows, total } = useMemo(
     () => sliceClientReport(sourceRows, params, searchKeys),
@@ -67,9 +82,9 @@ export function ClientDataGrid({
 
   useEffect(() => {
     if (total > 0 && params.page > totalPages) {
-      setParams((p) => ({ ...p, page: totalPages }));
+      mergeParams({ page: totalPages });
     }
-  }, [total, totalPages, params.page]);
+  }, [total, totalPages, params.page, mergeParams]);
 
   return (
     <ReportDataTable
@@ -82,6 +97,8 @@ export function ClientDataGrid({
       searchPlaceholder={searchPlaceholder}
       emptyMessage={emptyMessage}
       layout={layout}
+      toolbarExtra={toolbarExtra}
+      onSearchDraftChange={onSearchDraftChange}
     />
   );
 }
