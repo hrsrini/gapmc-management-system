@@ -15,6 +15,7 @@ const FILES = [
   "051-receipt-deposit-workflow.sql",
   "052-receipt-deposit-extras.sql",
   "053-bank-account-yard-mapping-log.sql",
+  "091-bank-account-change-log.sql",
 ] as const;
 
 async function main() {

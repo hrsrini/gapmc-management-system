@@ -27,8 +27,12 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useYardLabels } from "@/hooks/useYardLabels";
-import { FileSpreadsheet, FileText, History, Landmark, Loader2, MapPin, Plus, RotateCcw } from "lucide-react";
+import { FileSpreadsheet, FileText, History, Landmark, Loader2, MapPin, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { formatApiDateOrDateTime } from "@/lib/dateFormat";
+import {
+  BANK_ACCOUNT_CHANGE_REASONS,
+  type BankAccountChangeReason,
+} from "@shared/bank-account-change";
 
 interface BankAccountRow {
   id: string;
@@ -39,6 +43,8 @@ interface BankAccountRow {
   isActive: boolean;
   yardIds: string[];
   roleTiers: string[];
+  linkedDepositCount?: number;
+  canDelete?: boolean;
 }
 
 interface YardRef {
@@ -54,6 +60,16 @@ interface MappingHistoryRow {
   previousMapping: string[];
   newMapping: string[];
   remarks: string | null;
+  changedByName: string | null;
+  changedAt: string;
+}
+
+interface DetailChangeHistoryRow {
+  id: string;
+  changeReason: string;
+  changeRemarks: string | null;
+  previous: { accountNumber: string; bankName: string; branch: string; ifscCode: string };
+  updated: { accountNumber: string; bankName: string; branch: string; ifscCode: string };
   changedByName: string | null;
   changedAt: string;
 }
@@ -105,6 +121,15 @@ export default function AdminBankAccounts() {
   const [manageAccount, setManageAccount] = useState<BankAccountRow | null>(null);
   const [manageYardIds, setManageYardIds] = useState<string[]>([]);
   const [manageRemarks, setManageRemarks] = useState("");
+  const [editAccount, setEditAccount] = useState<BankAccountRow | null>(null);
+  const [editAccountNumber, setEditAccountNumber] = useState("");
+  const [editBankName, setEditBankName] = useState("");
+  const [editBranch, setEditBranch] = useState("");
+  const [editIfsc, setEditIfsc] = useState("");
+  const [editReason, setEditReason] = useState<BankAccountChangeReason | "">("");
+  const [editRemarks, setEditRemarks] = useState("");
+  const [editErrors, setEditErrors] = useState<Record<string, string>>({});
+  const [deleteTarget, setDeleteTarget] = useState<BankAccountRow | null>(null);
   const [statusFilter, setStatusFilter] = useState<"All" | "Active" | "Inactive">("All");
   const listQRef = useRef("");
   const [exporting, setExporting] = useState<"xlsx" | "pdf" | null>(null);
@@ -123,11 +148,39 @@ export default function AdminBankAccounts() {
     enabled: Boolean(historyId),
   });
 
+  const {
+    data: changeHistory = [],
+    isLoading: changeHistoryLoading,
+    isError: changeHistoryError,
+    error: changeHistoryErr,
+  } = useQuery<DetailChangeHistoryRow[]>({
+    queryKey: [`/api/ioms/receipt-deposits/bank-accounts/${historyId}/change-history`],
+    enabled: Boolean(historyId),
+  });
+
   const { data: versionHistory = [], isLoading: versionsLoading } = useQuery<
     Array<{ id: string; changedAt: string; changedBy: string | null; snapshot: Record<string, unknown> }>
   >({
     queryKey: [`/api/ioms/receipt-deposits/bank-accounts/${historyId}/versions`],
     enabled: Boolean(historyId),
+  });
+
+  const { data: deleteCheck, isLoading: deleteCheckLoading } = useQuery<{
+    canDelete: boolean;
+    isActive: boolean;
+    links: { receiptDeposits: number };
+  }>({
+    queryKey: ["/api/ioms/receipt-deposits/bank-accounts", deleteTarget?.id, "deletion-check"],
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/ioms/receipt-deposits/bank-accounts/${encodeURIComponent(deleteTarget!.id)}/deletion-check`,
+        { credentials: "include" },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((data as { error?: string }).error ?? res.statusText);
+      return data as { canDelete: boolean; isActive: boolean; links: { receiptDeposits: number } };
+    },
+    enabled: Boolean(deleteTarget?.id),
   });
 
   const resetForm = () => {
@@ -210,8 +263,107 @@ export default function AdminBankAccounts() {
     onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/receipt-deposits/bank-accounts/all"] });
       toast({ title: vars.isActive ? "Account activated" : "Account deactivated" });
+      setDeleteTarget(null);
     },
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+  });
+
+  const openEdit = (a: BankAccountRow) => {
+    setEditAccount(a);
+    setEditAccountNumber(a.accountNumber);
+    setEditBankName(a.bankName);
+    setEditBranch(a.branch ?? "");
+    setEditIfsc((a.ifscCode ?? "").toString().toUpperCase());
+    setEditReason("");
+    setEditRemarks("");
+    setEditErrors({});
+  };
+
+  const validateEdit = (): boolean => {
+    const next: Record<string, string> = {};
+    const acct = editAccountNumber.trim();
+    const bank = editBankName.trim();
+    const br = editBranch.trim();
+    const ifsc = editIfsc.trim().toUpperCase();
+    if (!acct) next.accountNumber = "Account No. is required";
+    else if (!/^\d+$/.test(acct)) next.accountNumber = "Account No. must contain digits only";
+    if (!bank) next.bankName = "Bank Name is required";
+    if (!br) next.branch = "Branch Name is required";
+    if (!ifsc) next.ifscCode = "IFSC Code is required";
+    else if (!IFSC_RE.test(ifsc)) next.ifscCode = "IFSC must be 4 letters, 0, then 6 letters or digits";
+    if (!editReason) next.changeReason = "Reason for modification is required";
+    else if (editReason === "Other" && !editRemarks.trim()) {
+      next.changeRemarks = "Remarks are mandatory when reason is Other";
+    }
+    if (editAccount) {
+      const unchanged =
+        acct === editAccount.accountNumber &&
+        bank === editAccount.bankName &&
+        br === (editAccount.branch ?? "").trim() &&
+        ifsc === (editAccount.ifscCode ?? "").toString().trim().toUpperCase();
+      if (unchanged) next._form = "No changes to save";
+    }
+    setEditErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
+  const saveEdit = useMutation({
+    mutationFn: async () => {
+      if (!editAccount) throw new Error("No account selected");
+      if (!validateEdit()) throw new Error("Please correct the highlighted fields.");
+      const res = await fetch(`/api/ioms/receipt-deposits/bank-accounts/${editAccount.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          accountNumber: editAccountNumber.trim(),
+          bankName: editBankName.trim(),
+          branch: editBranch.trim(),
+          ifscCode: editIfsc.trim().toUpperCase(),
+          changeReason: editReason,
+          changeRemarks: editRemarks.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          (data as { error?: string; message?: string }).error ??
+            (data as { message?: string }).message ??
+            res.statusText,
+        );
+      }
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/ioms/receipt-deposits/bank-accounts/all"] });
+      toast({ title: "Bank account details updated" });
+      setEditAccount(null);
+    },
+    onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+  });
+
+  const deleteAccount = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/ioms/receipt-deposits/bank-accounts/${id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          (data as { error?: string; message?: string }).error ??
+            (data as { message?: string }).message ??
+            res.statusText,
+        );
+      }
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/ioms/receipt-deposits/bank-accounts/all"] });
+      toast({ title: "Bank account deleted" });
+      setDeleteTarget(null);
+    },
+    onError: (e: Error) => toast({ title: "Delete failed", description: e.message, variant: "destructive" }),
   });
 
   const saveYardMappings = useMutation({
@@ -325,6 +477,10 @@ export default function AdminBankAccounts() {
           ),
           _actions: (
             <div className="flex flex-wrap gap-1">
+              <Button size="sm" variant="outline" onClick={() => openEdit(a)}>
+                <Pencil className="h-3.5 w-3.5 mr-1" />
+                Edit
+              </Button>
               <Button
                 size="sm"
                 variant="outline"
@@ -348,13 +504,27 @@ export default function AdminBankAccounts() {
                   const ok = window.confirm(
                     next
                       ? `Activate account ${a.accountNumber}?`
-                      : `Deactivate account ${a.accountNumber}?`,
+                      : `Deactivate account ${a.accountNumber}? Deactivated accounts cannot be used for new deposits.`,
                   );
                   if (!ok) return;
                   toggleActive.mutate({ id: a.id, isActive: next });
                 }}
               >
                 {a.isActive ? "Deactivate" : "Activate"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-destructive border-destructive/40"
+                onClick={() => setDeleteTarget(a)}
+                title={
+                  a.canDelete === false
+                    ? "Linked to deposits — delete is restricted; deactivate instead"
+                    : "Delete bank account"
+                }
+              >
+                <Trash2 className="h-3.5 w-3.5 mr-1" />
+                Delete
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setHistoryId(a.id)}>
                 <History className="h-3.5 w-3.5 mr-1" />
@@ -613,6 +783,184 @@ export default function AdminBankAccounts() {
         </Card>
       </div>
 
+      <Dialog open={Boolean(editAccount)} onOpenChange={(o) => !o && setEditAccount(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Edit bank account details</DialogTitle>
+          </DialogHeader>
+          {editAccount ? (
+            <div className="space-y-3 text-sm">
+              <p className="text-muted-foreground">
+                Current: {editAccount.bankName} — {editAccount.accountNumber}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label>Account No. *</Label>
+                  <Input
+                    inputMode="numeric"
+                    value={editAccountNumber}
+                    onChange={(e) => setEditAccountNumber(e.target.value.replace(/[^\d]/g, ""))}
+                  />
+                  {editErrors.accountNumber ? (
+                    <p className="text-xs text-destructive">{editErrors.accountNumber}</p>
+                  ) : null}
+                </div>
+                <div className="space-y-1">
+                  <Label>Bank Name *</Label>
+                  <Input value={editBankName} onChange={(e) => setEditBankName(e.target.value)} />
+                  {editErrors.bankName ? (
+                    <p className="text-xs text-destructive">{editErrors.bankName}</p>
+                  ) : null}
+                </div>
+                <div className="space-y-1">
+                  <Label>Branch Name *</Label>
+                  <Input value={editBranch} onChange={(e) => setEditBranch(e.target.value)} />
+                  {editErrors.branch ? <p className="text-xs text-destructive">{editErrors.branch}</p> : null}
+                </div>
+                <div className="space-y-1">
+                  <Label>IFSC Code *</Label>
+                  <Input
+                    className="uppercase"
+                    maxLength={11}
+                    value={editIfsc}
+                    onChange={(e) => setEditIfsc(e.target.value.toUpperCase())}
+                  />
+                  {editErrors.ifscCode ? (
+                    <p className="text-xs text-destructive">{editErrors.ifscCode}</p>
+                  ) : null}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label>Reason for modification *</Label>
+                <Select
+                  value={editReason || undefined}
+                  onValueChange={(v) => setEditReason(v as BankAccountChangeReason)}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select reason" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BANK_ACCOUNT_CHANGE_REASONS.map((r) => (
+                      <SelectItem key={r} value={r}>
+                        {r}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {editErrors.changeReason ? (
+                  <p className="text-xs text-destructive">{editErrors.changeReason}</p>
+                ) : null}
+              </div>
+              <div className="space-y-1">
+                <Label>Remarks{editReason === "Other" ? " *" : " (optional)"}</Label>
+                <Textarea
+                  rows={2}
+                  value={editRemarks}
+                  onChange={(e) => setEditRemarks(e.target.value)}
+                  placeholder={
+                    editReason === "Other" ? "Describe the reason for this change" : "Optional notes"
+                  }
+                />
+                {editErrors.changeRemarks ? (
+                  <p className="text-xs text-destructive">{editErrors.changeRemarks}</p>
+                ) : null}
+              </div>
+              {editErrors._form ? <p className="text-xs text-destructive">{editErrors._form}</p> : null}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditAccount(null)}>
+              Cancel
+            </Button>
+            <Button disabled={saveEdit.isPending} onClick={() => saveEdit.mutate()}>
+              {saveEdit.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Save changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete bank account</DialogTitle>
+          </DialogHeader>
+          {deleteTarget ? (
+            <div className="space-y-3 text-sm">
+              <p>
+                {deleteTarget.bankName} — <span className="font-semibold tabular-nums">{deleteTarget.accountNumber}</span>
+              </p>
+              {deleteCheckLoading ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : deleteCheck && !deleteCheck.canDelete ? (
+                <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-amber-950 space-y-2">
+                  <p>
+                    This account has{" "}
+                    <strong>{deleteCheck.links.receiptDeposits}</strong> linked deposit
+                    {deleteCheck.links.receiptDeposits === 1 ? "" : "s"} and cannot be deleted.
+                    Existing receipts and deposits will be retained.
+                  </p>
+                  <p>Deactivate the account instead so it cannot be used for new transactions.</p>
+                </div>
+              ) : (
+                <p className="text-muted-foreground">
+                  No linked deposits found. This will permanently remove the bank account and its
+                  yard mappings. This cannot be undone.
+                </p>
+              )}
+            </div>
+          ) : null}
+          <DialogFooter className="flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            {deleteTarget && deleteCheck && !deleteCheck.canDelete ? (
+              <Button
+                disabled={toggleActive.isPending || !deleteTarget.isActive}
+                onClick={() => {
+                  if (!deleteTarget.isActive) {
+                    setDeleteTarget(null);
+                    return;
+                  }
+                  const ok = window.confirm(
+                    `Deactivate account ${deleteTarget.accountNumber}? It will no longer be available for new deposits.`,
+                  );
+                  if (!ok) return;
+                  toggleActive.mutate({ id: deleteTarget.id, isActive: false });
+                }}
+              >
+                {toggleActive.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : deleteTarget.isActive ? (
+                  "Deactivate instead"
+                ) : (
+                  "Already inactive"
+                )}
+              </Button>
+            ) : (
+              <Button
+                variant="destructive"
+                disabled={
+                  deleteAccount.isPending ||
+                  deleteCheckLoading ||
+                  (deleteCheck != null && !deleteCheck.canDelete) ||
+                  deleteTarget?.canDelete === false
+                }
+                onClick={() => {
+                  if (!deleteTarget) return;
+                  const ok = window.confirm(
+                    `Permanently delete account ${deleteTarget.accountNumber}?`,
+                  );
+                  if (!ok) return;
+                  deleteAccount.mutate(deleteTarget.id);
+                }}
+              >
+                {deleteAccount.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Delete"}
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={Boolean(manageAccount)} onOpenChange={(o) => !o && setManageAccount(null)}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
@@ -667,13 +1015,72 @@ export default function AdminBankAccounts() {
       <Dialog open={Boolean(historyId)} onOpenChange={(o) => !o && setHistoryId(null)}>
         <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Mapping history</DialogTitle>
+            <DialogTitle>Account history</DialogTitle>
           </DialogHeader>
           {historyAccount ? (
             <p className="text-sm text-muted-foreground mb-2">
               {historyAccount.bankName} — {historyAccount.accountNumber}
             </p>
           ) : null}
+
+          <h3 className="text-sm font-semibold mt-2 mb-1">Detail changes</h3>
+          {changeHistoryLoading ? (
+            <Loader2 className="h-6 w-6 animate-spin" />
+          ) : changeHistoryError ? (
+            <p className="text-sm text-destructive">
+              Could not load detail change history
+              {changeHistoryErr instanceof Error ? `: ${changeHistoryErr.message}` : "."}
+            </p>
+          ) : changeHistory.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No detail changes recorded yet.</p>
+          ) : (
+            <div className="overflow-x-auto mb-4">
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr className="border-b text-left">
+                    <th className="py-2 pr-2">Date / time</th>
+                    <th className="py-2 pr-2">User</th>
+                    <th className="py-2 pr-2">Reason</th>
+                    <th className="py-2 pr-2">Previous</th>
+                    <th className="py-2 pr-2">Updated</th>
+                    <th className="py-2">Remarks</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {changeHistory.map((h) => (
+                    <tr key={h.id} className="border-b align-top">
+                      <td className="py-2 pr-2 whitespace-nowrap">{formatApiDateOrDateTime(h.changedAt)}</td>
+                      <td className="py-2 pr-2">{h.changedByName ?? "—"}</td>
+                      <td className="py-2 pr-2 font-medium">{h.changeReason}</td>
+                      <td className="py-2 pr-2 text-muted-foreground text-xs whitespace-pre-wrap">
+                        {[
+                          h.previous.accountNumber,
+                          h.previous.bankName,
+                          h.previous.branch,
+                          h.previous.ifscCode,
+                        ]
+                          .filter(Boolean)
+                          .join("\n")}
+                      </td>
+                      <td className="py-2 pr-2 text-xs whitespace-pre-wrap">
+                        {[
+                          h.updated.accountNumber,
+                          h.updated.bankName,
+                          h.updated.branch,
+                          h.updated.ifscCode,
+                        ]
+                          .filter(Boolean)
+                          .join("\n")}
+                      </td>
+                      <td className="py-2 text-muted-foreground">{h.changeRemarks ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h3 className="text-sm font-semibold mt-2 mb-1">Yard mapping changes</h3>
           {mappingLoading ? (
             <Loader2 className="h-6 w-6 animate-spin" />
           ) : mappingHistory.length === 0 ? (

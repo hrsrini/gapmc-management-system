@@ -546,6 +546,18 @@ export const gaplmbBankAccountYardMappingLog = gapmc.table("gaplmb_bank_account_
   changedAt: text("changed_at").notNull(),
 });
 
+/** FR-RCP-010: append-only Account No. / Bank / Branch / IFSC edit audit with mandatory reason. */
+export const gaplmbBankAccountChangeLog = gapmc.table("gaplmb_bank_account_change_log", {
+  id: text("id").primaryKey(),
+  bankAccountId: text("bank_account_id").notNull(),
+  changeReason: text("change_reason").notNull(),
+  changeRemarks: text("change_remarks"),
+  previousJson: text("previous_json").notNull(),
+  newJson: text("new_json").notNull(),
+  changedBy: text("changed_by"),
+  changedAt: text("changed_at").notNull(),
+});
+
 /** M-05 manual receipt type master (from Tally / business scenario workbook). */
 export const manualReceiptTypes = gapmc.table("manual_receipt_types", {
   id: text("id").primaryKey(),

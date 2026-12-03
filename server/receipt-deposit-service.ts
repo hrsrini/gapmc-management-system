@@ -503,29 +503,42 @@ export async function verifyReceiptDeposit(args: {
     throw new Error(`Deposit must be DepositedPendingVerification (current: ${dep.status})`);
   }
 
-  const lines = await db
-    .select()
-    .from(receiptDepositLines)
-    .where(eq(receiptDepositLines.depositId, args.depositId));
   const ts = nowIso();
-  await db
-    .update(receiptDeposits)
-    .set({
-      status: "VerifiedPendingApproval",
-      passbookReference: ref,
-      passbookDate: args.passbookDate,
-      verifiedBy: args.verifiedBy,
-      verifiedAt: ts,
-      updatedAt: ts,
-    })
-    .where(eq(receiptDeposits.id, args.depositId));
+  await db.transaction(async (tx) => {
+    const claimed = await tx
+      .update(receiptDeposits)
+      .set({
+        status: "VerifiedPendingApproval",
+        passbookReference: ref,
+        passbookDate: args.passbookDate,
+        verifiedBy: args.verifiedBy,
+        verifiedAt: ts,
+        updatedAt: ts,
+      })
+      .where(
+        and(
+          eq(receiptDeposits.id, args.depositId),
+          eq(receiptDeposits.status, "DepositedPendingVerification"),
+        ),
+      )
+      .returning({ id: receiptDeposits.id });
+    if (claimed.length === 0) {
+      throw new Error(
+        "Deposit is no longer pending verification (it may have been reversed concurrently).",
+      );
+    }
 
-  for (const line of lines) {
-    await db
-      .update(iomsReceipts)
-      .set({ depositStatus: "DepositVerified" })
-      .where(eq(iomsReceipts.id, line.receiptId));
-  }
+    const lines = await tx
+      .select()
+      .from(receiptDepositLines)
+      .where(eq(receiptDepositLines.depositId, args.depositId));
+    for (const line of lines) {
+      await tx
+        .update(iomsReceipts)
+        .set({ depositStatus: "DepositVerified" })
+        .where(eq(iomsReceipts.id, line.receiptId));
+    }
+  });
 }
 
 export async function approveReceiptDeposit(args: {
@@ -538,28 +551,42 @@ export async function approveReceiptDeposit(args: {
     throw new Error(`Deposit must be VerifiedPendingApproval (current: ${dep.status})`);
   }
 
-  const lines = await db
-    .select()
-    .from(receiptDepositLines)
-    .where(eq(receiptDepositLines.depositId, args.depositId));
   const ts = nowIso();
-  await db
-    .update(receiptDeposits)
-    .set({
-      status: "ApprovedSettled",
-      approvedBy: args.approvedBy,
-      approvedAt: ts,
-      updatedAt: ts,
-    })
-    .where(eq(receiptDeposits.id, args.depositId));
+  const receiptIds = await db.transaction(async (tx) => {
+    const claimed = await tx
+      .update(receiptDeposits)
+      .set({
+        status: "ApprovedSettled",
+        approvedBy: args.approvedBy,
+        approvedAt: ts,
+        updatedAt: ts,
+      })
+      .where(
+        and(
+          eq(receiptDeposits.id, args.depositId),
+          eq(receiptDeposits.status, "VerifiedPendingApproval"),
+        ),
+      )
+      .returning({ id: receiptDeposits.id });
+    if (claimed.length === 0) {
+      throw new Error(
+        "Deposit is no longer pending approval (it may have been rejected concurrently).",
+      );
+    }
 
-  const receiptIds = lines.map((l) => l.receiptId);
-  for (const rid of receiptIds) {
-    await db
-      .update(iomsReceipts)
-      .set({ depositStatus: "DepositSettled" })
-      .where(eq(iomsReceipts.id, rid));
-  }
+    const lines = await tx
+      .select()
+      .from(receiptDepositLines)
+      .where(eq(receiptDepositLines.depositId, args.depositId));
+    const ids = lines.map((l) => l.receiptId);
+    for (const rid of ids) {
+      await tx
+        .update(iomsReceipts)
+        .set({ depositStatus: "DepositSettled" })
+        .where(eq(iomsReceipts.id, rid));
+    }
+    return ids;
+  });
 
   const ledgerMessages = await finalizeDepositSettlementForReceipts(receiptIds);
   return { ledgerMessages };
@@ -577,30 +604,43 @@ export async function rejectReceiptDeposit(args: {
     throw new Error(`Only VerifiedPendingApproval deposits can be rejected`);
   }
 
-  const lines = await db
-    .select()
-    .from(receiptDepositLines)
-    .where(eq(receiptDepositLines.depositId, args.depositId));
   const ts = nowIso();
-  await db
-    .update(receiptDeposits)
-    .set({
-      status: "DepositedPendingVerification",
-      rejectionReason: reason,
-      verifiedBy: null,
-      verifiedAt: null,
-      passbookReference: null,
-      passbookDate: null,
-      updatedAt: ts,
-    })
-    .where(eq(receiptDeposits.id, args.depositId));
+  await db.transaction(async (tx) => {
+    const claimed = await tx
+      .update(receiptDeposits)
+      .set({
+        status: "DepositedPendingVerification",
+        rejectionReason: reason,
+        verifiedBy: null,
+        verifiedAt: null,
+        passbookReference: null,
+        passbookDate: null,
+        updatedAt: ts,
+      })
+      .where(
+        and(
+          eq(receiptDeposits.id, args.depositId),
+          eq(receiptDeposits.status, "VerifiedPendingApproval"),
+        ),
+      )
+      .returning({ id: receiptDeposits.id });
+    if (claimed.length === 0) {
+      throw new Error(
+        "Deposit is no longer pending approval (it may have been approved concurrently).",
+      );
+    }
 
-  for (const line of lines) {
-    await db
-      .update(iomsReceipts)
-      .set({ depositStatus: "DepositedPendingVerification" })
-      .where(eq(iomsReceipts.id, line.receiptId));
-  }
+    const lines = await tx
+      .select()
+      .from(receiptDepositLines)
+      .where(eq(receiptDepositLines.depositId, args.depositId));
+    for (const line of lines) {
+      await tx
+        .update(iomsReceipts)
+        .set({ depositStatus: "DepositedPendingVerification" })
+        .where(eq(iomsReceipts.id, line.receiptId));
+    }
+  });
 }
 
 export async function deferReceiptsToNextDay(receiptIds: string[], untilYmd: string): Promise<void> {
@@ -625,6 +665,7 @@ export async function enrichDepositRecord(dep: typeof receiptDeposits.$inferSele
       receiptNo: iomsReceipts.receiptNo,
       payerName: iomsReceipts.payerName,
       paymentMode: iomsReceipts.paymentMode,
+      receiptCreatedAt: iomsReceipts.createdAt,
     })
     .from(receiptDepositLines)
     .innerJoin(iomsReceipts, eq(iomsReceipts.id, receiptDepositLines.receiptId))
@@ -634,7 +675,28 @@ export async function enrichDepositRecord(dep: typeof receiptDeposits.$inferSele
     .from(gaplmbBankAccounts)
     .where(eq(gaplmbBankAccounts.id, dep.bankAccountId))
     .limit(1);
-  return { ...dep, bankAccount: bank ?? null, lines };
+  let cashSubtotal = 0;
+  let chequeDdSubtotal = 0;
+  let otherSubtotal = 0;
+  for (const line of lines) {
+    const amt = Number(line.amount ?? 0);
+    const mode = String(line.paymentMode ?? "").trim();
+    if (mode === "Cash") cashSubtotal += amt;
+    else if (mode === "Cheque" || mode === "DD") chequeDdSubtotal += amt;
+    else otherSubtotal += amt;
+  }
+  return {
+    ...dep,
+    bankAccount: bank ?? null,
+    lines,
+    totals: {
+      receiptCount: lines.length,
+      cashSubtotal,
+      chequeDdSubtotal,
+      otherSubtotal,
+      grandTotal: cashSubtotal + chequeDdSubtotal + otherSubtotal,
+    },
+  };
 }
 
 export function userRoleTiers(user: { roles?: Array<{ tier?: string }> } | undefined): string[] {
@@ -646,13 +708,73 @@ export function isDvOrDa(tiers: string[]): boolean {
   return tiers.includes("DV") || tiers.includes("DA") || tiers.includes("ADMIN");
 }
 
-const MIN_DEPOSIT_REVERSAL_REASON_LEN = 100;
+export const MIN_DEPOSIT_REVERSAL_REASON_LEN = 100;
+
+/**
+ * DV-stage reverse: release receipts before verification/approval.
+ * Does not post ChequeDishonour ledger or reopen M-03 invoices (settlement never ran).
+ */
+export async function reversePendingReceiptDeposit(args: {
+  depositId: string;
+  reversalReason: string;
+  reversedBy: string;
+}): Promise<{ releasedReceiptIds: string[]; priorStatus: string }> {
+  const reason = String(args.reversalReason ?? "").trim();
+  if (reason.length < MIN_DEPOSIT_REVERSAL_REASON_LEN) {
+    throw new Error(`Reversal reason must be at least ${MIN_DEPOSIT_REVERSAL_REASON_LEN} characters.`);
+  }
+  const [dep] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, args.depositId)).limit(1);
+  if (!dep) throw new Error("Deposit not found");
+  if (dep.status !== "DepositedPendingVerification") {
+    throw new Error("Only deposits pending verification can be reversed at the DV stage.");
+  }
+
+  const ts = nowIso();
+  return db.transaction(async (tx) => {
+    // Claim status first so concurrent verify cannot win after receipts are released
+    const claimed = await tx
+      .update(receiptDeposits)
+      .set({
+        status: "Reversed",
+        reversalReason: reason,
+        reversedBy: args.reversedBy,
+        reversedAt: ts,
+        updatedAt: ts,
+      })
+      .where(
+        and(
+          eq(receiptDeposits.id, args.depositId),
+          eq(receiptDeposits.status, "DepositedPendingVerification"),
+        ),
+      )
+      .returning({ id: receiptDeposits.id });
+    if (claimed.length === 0) {
+      throw new Error(
+        "Deposit is no longer pending verification (it may have been verified concurrently).",
+      );
+    }
+
+    const lines = await tx
+      .select()
+      .from(receiptDepositLines)
+      .where(eq(receiptDepositLines.depositId, args.depositId));
+    const releasedReceiptIds: string[] = [];
+    for (const line of lines) {
+      await tx
+        .update(iomsReceipts)
+        .set({ depositStatus: "Undeposited", depositId: null })
+        .where(eq(iomsReceipts.id, line.receiptId));
+      releasedReceiptIds.push(line.receiptId);
+    }
+    return { releasedReceiptIds, priorStatus: dep.status };
+  });
+}
 
 export async function reverseApprovedReceiptDeposit(args: {
   depositId: string;
   reversalReason: string;
   reversedBy: string;
-}): Promise<{ ledgerMessages: string[] }> {
+}): Promise<{ ledgerMessages: string[]; releasedReceiptIds: string[] }> {
   const reason = String(args.reversalReason ?? "").trim();
   if (reason.length < MIN_DEPOSIT_REVERSAL_REASON_LEN) {
     throw new Error(`Reversal reason must be at least ${MIN_DEPOSIT_REVERSAL_REASON_LEN} characters.`);
@@ -668,23 +790,9 @@ export async function reverseApprovedReceiptDeposit(args: {
     .from(receiptDepositLines)
     .where(eq(receiptDepositLines.depositId, args.depositId));
   const ts = nowIso();
-  const ledgerMessages: string[] = [];
 
-  for (const line of lines) {
-    const [receipt] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, line.receiptId)).limit(1);
-    if (!receipt) continue;
-    const ledgerRes = await recordChequeDishonourLedgerForM03Receipt(receipt);
-    if (ledgerRes.message) ledgerMessages.push(ledgerRes.message);
-    await db
-      .update(iomsReceipts)
-      .set({ depositStatus: "Undeposited", depositId: null })
-      .where(eq(iomsReceipts.id, line.receiptId));
-    if (receipt.sourceModule === "M-03" && receipt.sourceRecordId) {
-      await revertM03InvoicePaidAfterReceiptUnsettled(String(receipt.sourceRecordId), line.receiptId);
-    }
-  }
-
-  await db
+  // Claim Reversed first so concurrent reverse/approve cannot double-unwind settlement
+  const claimed = await db
     .update(receiptDeposits)
     .set({
       status: "Reversed",
@@ -693,9 +801,29 @@ export async function reverseApprovedReceiptDeposit(args: {
       reversedAt: ts,
       updatedAt: ts,
     })
-    .where(eq(receiptDeposits.id, args.depositId));
+    .where(and(eq(receiptDeposits.id, args.depositId), eq(receiptDeposits.status, "ApprovedSettled")))
+    .returning({ id: receiptDeposits.id });
+  if (claimed.length === 0) {
+    throw new Error("Deposit is no longer ApprovedSettled (it may have been reversed concurrently).");
+  }
 
-  return { ledgerMessages };
+  const ledgerMessages: string[] = [];
+  const releasedReceiptIds: string[] = [];
+  for (const line of lines) {
+    const [receipt] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, line.receiptId)).limit(1);
+    if (!receipt) continue;
+    const ledgerRes = await recordChequeDishonourLedgerForM03Receipt(receipt);
+    if (ledgerRes.message) ledgerMessages.push(ledgerRes.message);
+    // Cover combined M-03 allocations, not only sourceRecordId
+    await revertM03InvoicesAfterChequeDishonour(receipt);
+    await db
+      .update(iomsReceipts)
+      .set({ depositStatus: "Undeposited", depositId: null })
+      .where(eq(iomsReceipts.id, line.receiptId));
+    releasedReceiptIds.push(line.receiptId);
+  }
+
+  return { ledgerMessages, releasedReceiptIds };
 }
 
 /** BR-RCP-34a: cheque dishonoured after bank deposit — flag deposit + Not Cleared receipt. */

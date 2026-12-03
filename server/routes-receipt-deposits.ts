@@ -19,6 +19,19 @@ import {
   syncBankAccountYardMappings,
 } from "./bank-account-yard-mapping";
 import {
+  countBankAccountDepositLinks,
+  countBankAccountDepositLinksByIds,
+  deleteBankAccountIfUnlinked,
+  getBankAccountDeletionCheck,
+  listBankAccountChangeHistory,
+  recordBankAccountDetailChange,
+} from "./bank-account-change-log";
+import {
+  bankAccountDetailsEqual,
+  isBankAccountChangeReason,
+  type BankAccountDetailSnapshot,
+} from "@shared/bank-account-change";
+import {
   approveReceiptDeposit,
   computeCashInHandSummary,
   createReceiptDepositBatch,
@@ -29,6 +42,7 @@ import {
   listUndepositedReceipts,
   rejectReceiptDeposit,
   reverseApprovedReceiptDeposit,
+  reversePendingReceiptDeposit,
   saveBankAccountVersionSnapshot,
   listBankAccountVersions,
   userRoleTiers,
@@ -120,12 +134,18 @@ export function registerReceiptDepositRoutes(app: Express) {
       const rows = await db.select().from(gaplmbBankAccounts).orderBy(desc(gaplmbBankAccounts.updatedAt));
       const yardLinks = await db.select().from(gaplmbBankAccountYards);
       const roleLinks = await db.select().from(gaplmbBankAccountRoles);
+      const depositCounts = await countBankAccountDepositLinksByIds(rows.map((a) => a.id));
       res.json(
-        rows.map((a) => ({
-          ...a,
-          yardIds: yardLinks.filter((y) => y.bankAccountId === a.id).map((y) => y.yardId),
-          roleTiers: roleLinks.filter((r) => r.bankAccountId === a.id).map((r) => r.roleTier),
-        })),
+        rows.map((a) => {
+          const linkedDepositCount = depositCounts.get(a.id) ?? 0;
+          return {
+            ...a,
+            yardIds: yardLinks.filter((y) => y.bankAccountId === a.id).map((y) => y.yardId),
+            roleTiers: roleLinks.filter((r) => r.bankAccountId === a.id).map((r) => r.roleTier),
+            linkedDepositCount,
+            canDelete: linkedDepositCount === 0,
+          };
+        }),
       );
     } catch (e) {
       console.error(e);
@@ -229,12 +249,21 @@ export function registerReceiptDepositRoutes(app: Express) {
       if (!existing) return sendApiError(res, 404, "NOT_FOUND", "Bank account not found");
       const body = req.body as Record<string, unknown>;
       const updates: Record<string, unknown> = { updatedAt: nowIso() };
+      const previousDetails: BankAccountDetailSnapshot = {
+        accountNumber: String(existing.accountNumber ?? ""),
+        bankName: String(existing.bankName ?? ""),
+        branch: String(existing.branch ?? "").trim(),
+        ifscCode: String(existing.ifscCode ?? "").trim().toUpperCase(),
+      };
+      const nextDetails: BankAccountDetailSnapshot = { ...previousDetails };
+
       if (body.bankName !== undefined) {
         const bankName = String(body.bankName).trim();
         if (!bankName) {
           return sendApiError(res, 400, "BANK_ACCOUNT_FIELDS", "Bank Name is required");
         }
         updates.bankName = bankName;
+        nextDetails.bankName = bankName;
       }
       if (body.accountNumber !== undefined) {
         const accountNumber = String(body.accountNumber).trim();
@@ -255,6 +284,7 @@ export function registerReceiptDepositRoutes(app: Express) {
           }
         }
         updates.accountNumber = accountNumber;
+        nextDetails.accountNumber = accountNumber;
       }
       if (body.ifscCode !== undefined) {
         const ifscRaw = String(body.ifscCode ?? "").trim().toUpperCase();
@@ -270,6 +300,7 @@ export function registerReceiptDepositRoutes(app: Express) {
           );
         }
         updates.ifscCode = ifscRaw;
+        nextDetails.ifscCode = ifscRaw;
       }
       if (body.branch !== undefined) {
         const branch = String(body.branch ?? "").trim();
@@ -277,18 +308,57 @@ export function registerReceiptDepositRoutes(app: Express) {
           return sendApiError(res, 400, "BANK_ACCOUNT_FIELDS", "Branch Name is required");
         }
         updates.branch = branch;
+        nextDetails.branch = branch;
       }
       if (body.isActive !== undefined) updates.isActive = Boolean(body.isActive);
 
-      const materialFieldChange =
-        body.bankName !== undefined ||
-        body.accountNumber !== undefined ||
-        body.ifscCode !== undefined ||
-        body.branch !== undefined ||
-        Array.isArray(body.yardIds) ||
-        Array.isArray(body.roleTiers);
+      const detailsChanged = !bankAccountDetailsEqual(previousDetails, nextDetails);
+      if (detailsChanged) {
+        const changeReason = String(body.changeReason ?? "").trim();
+        const changeRemarks = body.changeRemarks != null ? String(body.changeRemarks).trim() : "";
+        if (!isBankAccountChangeReason(changeReason)) {
+          return sendApiError(
+            res,
+            400,
+            "BANK_CHANGE_REASON_REQUIRED",
+            "A valid reason for modification is required when updating bank account details",
+          );
+        }
+        if (changeReason === "Other" && !changeRemarks) {
+          return sendApiError(
+            res,
+            400,
+            "BANK_CHANGE_REMARKS_REQUIRED",
+            "Remarks are mandatory when reason is Other",
+          );
+        }
+      }
 
-      await db.update(gaplmbBankAccounts).set(updates as Record<string, string | boolean>).where(eq(gaplmbBankAccounts.id, id));
+      const materialFieldChange =
+        detailsChanged || Array.isArray(body.yardIds) || Array.isArray(body.roleTiers);
+
+      // Master field update + mandatory change audit must commit together
+      await db.transaction(async (tx) => {
+        await tx
+          .update(gaplmbBankAccounts)
+          .set(updates as Record<string, string | boolean>)
+          .where(eq(gaplmbBankAccounts.id, id));
+        if (detailsChanged) {
+          const changeReason = String(body.changeReason ?? "").trim();
+          const changeRemarks = body.changeRemarks != null ? String(body.changeRemarks).trim() : "";
+          await recordBankAccountDetailChange(
+            {
+              bankAccountId: id,
+              changeReason,
+              changeRemarks: changeRemarks || null,
+              previous: previousDetails,
+              next: nextDetails,
+              changedBy: req.user?.id ?? null,
+            },
+            tx,
+          );
+        }
+      });
 
       let yardIdsAfter = await db
         .select({ yardId: gaplmbBankAccountYards.yardId })
@@ -324,14 +394,95 @@ export function registerReceiptDepositRoutes(app: Express) {
             ...row,
             yardIds: yardIdsAfter,
             roleTiers: roleLinks.map((r) => r.roleTier),
+            ...(detailsChanged
+              ? {
+                  changeReason: String(body.changeReason ?? "").trim(),
+                  changeRemarks:
+                    body.changeRemarks != null ? String(body.changeRemarks).trim() || null : null,
+                  previousDetails,
+                  updatedDetails: nextDetails,
+                }
+              : {}),
           },
         });
       }
       writeAuditLog(req, { module: "Receipts", action: "Update", recordId: id, beforeValue: existing, afterValue: row }).catch(() => {});
-      res.json({ ...row, yardIds: yardIdsAfter });
+      const linkedDepositCount = await countBankAccountDepositLinks(id);
+      res.json({
+        ...row,
+        yardIds: yardIdsAfter,
+        linkedDepositCount,
+        canDelete: linkedDepositCount === 0,
+      });
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to update bank account");
+    }
+  });
+
+  app.get("/api/ioms/receipt-deposits/bank-accounts/:id/deletion-check", async (req, res) => {
+    try {
+      const tiers = userRoleTiers(req.user);
+      if (!tiers.includes("ADMIN") && !tiers.includes("DA")) {
+        return sendApiError(res, 403, "FORBIDDEN", "Admin or DA required");
+      }
+      const id = String(req.params.id);
+      const [existing] = await db.select({ id: gaplmbBankAccounts.id }).from(gaplmbBankAccounts).where(eq(gaplmbBankAccounts.id, id)).limit(1);
+      if (!existing) return sendApiError(res, 404, "NOT_FOUND", "Bank account not found");
+      const check = await getBankAccountDeletionCheck(id);
+      res.json(check);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to check bank account deletion");
+    }
+  });
+
+  app.delete("/api/ioms/receipt-deposits/bank-accounts/:id", async (req, res) => {
+    try {
+      const tiers = userRoleTiers(req.user);
+      if (!tiers.includes("ADMIN") && !tiers.includes("DA")) {
+        return sendApiError(res, 403, "FORBIDDEN", "Admin or DA required");
+      }
+      const id = String(req.params.id);
+      const [existing] = await db.select().from(gaplmbBankAccounts).where(eq(gaplmbBankAccounts.id, id)).limit(1);
+      if (!existing) return sendApiError(res, 404, "NOT_FOUND", "Bank account not found");
+      const result = await deleteBankAccountIfUnlinked(id);
+      if (!result.ok) {
+        if (result.reason === "HAS_LINKS") {
+          return sendApiError(
+            res,
+            409,
+            "BANK_ACCOUNT_HAS_LINKED_DEPOSITS",
+            `Cannot delete: ${result.receiptDeposits} deposit(s) are linked. Deactivate the account instead.`,
+          );
+        }
+        return sendApiError(res, 404, "NOT_FOUND", "Bank account not found");
+      }
+      writeAuditLog(req, {
+        module: "Receipts",
+        action: "Delete",
+        recordId: id,
+        beforeValue: existing,
+      }).catch(() => {});
+      res.json({ ok: true, id });
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to delete bank account");
+    }
+  });
+
+  app.get("/api/ioms/receipt-deposits/bank-accounts/:id/change-history", async (req, res) => {
+    try {
+      const tiers = userRoleTiers(req.user);
+      if (!tiers.includes("ADMIN") && !tiers.includes("DA") && !tiers.includes("DV") && !tiers.includes("DO")) {
+        return sendApiError(res, 403, "FORBIDDEN", "Accounts access required");
+      }
+      const id = String(req.params.id);
+      const history = await listBankAccountChangeHistory(id);
+      res.json(history);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to list bank account change history");
     }
   });
 
@@ -575,6 +726,54 @@ export function registerReceiptDepositRoutes(app: Express) {
     }
   });
 
+  app.get("/api/ioms/receipt-deposits/:id/export", async (req, res) => {
+    try {
+      const id = String(req.params.id);
+      const format = String(req.query.format ?? "pdf").trim().toLowerCase();
+      if (format !== "pdf" && format !== "xlsx" && format !== "excel") {
+        return sendApiError(res, 400, "EXPORT_FORMAT", "format must be pdf or xlsx");
+      }
+      const [dep] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, id)).limit(1);
+      if (!dep || !(await yardAllowedForCashInHand(req, dep.yardId))) {
+        return sendApiError(res, 404, "NOT_FOUND", "Deposit not found");
+      }
+      const {
+        buildDepositRegisterExport,
+        buildDepositRegisterXlsxBuffer,
+        generateDepositRegisterPdf,
+        depositRegisterExportFileStamp,
+      } = await import("./receipt-deposit-register-report");
+      const payload = await buildDepositRegisterExport({
+        depositId: id,
+        generatedBy: req.user?.name ?? req.user?.id ?? "System",
+      });
+      const stamp = depositRegisterExportFileStamp();
+      const safeRef = payload.depositRefNo.replace(/[^\w.-]+/g, "_");
+      if (format === "pdf") {
+        const buffer = await generateDepositRegisterPdf(payload);
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="Deposit_Register_${safeRef}_${stamp}.pdf"`,
+        );
+        return res.send(buffer);
+      }
+      const buf = await buildDepositRegisterXlsxBuffer(payload);
+      res.setHeader(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      );
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="Deposit_Register_${safeRef}_${stamp}.xlsx"`,
+      );
+      return res.send(buf);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", e instanceof Error ? e.message : "Export failed");
+    }
+  });
+
   app.post("/api/ioms/receipt-deposits", async (req, res) => {
     try {
       const body = req.body as Record<string, unknown>;
@@ -686,23 +885,63 @@ export function registerReceiptDepositRoutes(app: Express) {
   app.post("/api/ioms/receipt-deposits/:id/reverse", async (req, res) => {
     try {
       const tiers = userRoleTiers(req.user);
-      if (!tiers.includes("DA") && !tiers.includes("ADMIN")) {
-        return sendApiError(res, 403, "FORBIDDEN", "DA role required");
-      }
       const id = String(req.params.id);
       const body = req.body as Record<string, unknown>;
       const [dep] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, id)).limit(1);
       if (!dep || !(await yardAllowedForCashInHand(req, dep.yardId))) {
         return sendApiError(res, 404, "NOT_FOUND", "Deposit not found");
       }
-      const { ledgerMessages } = await reverseApprovedReceiptDeposit({
-        depositId: id,
-        reversalReason: String(body.reversalReason ?? ""),
-        reversedBy: req.user?.id ?? "system",
-      });
-      const [updated] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, id)).limit(1);
-      writeAuditLog(req, { module: "Receipts", action: "Reverse", recordId: id, beforeValue: dep, afterValue: updated }).catch(() => {});
-      res.json({ ...(await enrichDepositRecord(updated!)), ledgerMessages });
+
+      if (dep.status === "DepositedPendingVerification") {
+        if (!isDvOrDa(tiers)) {
+          return sendApiError(res, 403, "FORBIDDEN", "DV or DA role required to reverse before verification");
+        }
+        const { releasedReceiptIds, priorStatus } = await reversePendingReceiptDeposit({
+          depositId: id,
+          reversalReason: String(body.reversalReason ?? ""),
+          reversedBy: req.user?.id ?? "system",
+        });
+        const [updated] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, id)).limit(1);
+        writeAuditLog(req, {
+          module: "Receipts",
+          action: "Reverse",
+          recordId: id,
+          beforeValue: dep,
+          afterValue: { ...updated, priorStatus, releasedReceiptIds },
+        }).catch(() => {});
+        return res.json({
+          ...(await enrichDepositRecord(updated!)),
+          releasedReceiptIds,
+          ledgerMessages: [] as string[],
+        });
+      }
+
+      if (dep.status === "ApprovedSettled") {
+        if (!tiers.includes("DA") && !tiers.includes("ADMIN")) {
+          return sendApiError(res, 403, "FORBIDDEN", "DA role required");
+        }
+        const { ledgerMessages, releasedReceiptIds } = await reverseApprovedReceiptDeposit({
+          depositId: id,
+          reversalReason: String(body.reversalReason ?? ""),
+          reversedBy: req.user?.id ?? "system",
+        });
+        const [updated] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, id)).limit(1);
+        writeAuditLog(req, {
+          module: "Receipts",
+          action: "Reverse",
+          recordId: id,
+          beforeValue: dep,
+          afterValue: { ...updated, releasedReceiptIds },
+        }).catch(() => {});
+        return res.json({ ...(await enrichDepositRecord(updated!)), ledgerMessages, releasedReceiptIds });
+      }
+
+      return sendApiError(
+        res,
+        400,
+        "DEPOSIT_REVERSE_STATUS",
+        `Cannot reverse deposit in status ${dep.status}. Reverse is allowed at DV (pending verification) or after DA approval (ApprovedSettled).`,
+      );
     } catch (e) {
       console.error(e);
       sendApiError(res, 400, "DEPOSIT_REVERSE_FAILED", e instanceof Error ? e.message : "Reverse failed");
