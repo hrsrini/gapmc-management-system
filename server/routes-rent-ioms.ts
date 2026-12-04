@@ -1701,6 +1701,7 @@ export function registerRentIomsRoutes(app: Express) {
           interestLedgerEntryIds,
         });
         created = await createIomsReceipt({
+          req,
           yardId: inv.yardId,
           revenueHead: "RentArrearsInterest",
           payerName: payer.payerName,
@@ -1721,6 +1722,7 @@ export function registerRentIomsRoutes(app: Express) {
         const revenueHead = inv.isGovtEntity ? "GSTInvoice" : "Rent";
         const parts = splitGstForRentPay(rentAmt);
         created = await createIomsReceipt({
+          req,
           yardId: inv.yardId,
           revenueHead,
           payerName: payer.payerName,
@@ -1750,6 +1752,7 @@ export function registerRentIomsRoutes(app: Express) {
           interestLedgerEntryIds,
         });
         created = await createIomsReceipt({
+          req,
           yardId: inv.yardId,
           revenueHead,
           payerName: payer.payerName,

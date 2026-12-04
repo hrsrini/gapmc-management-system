@@ -492,7 +492,28 @@ export default function IomsReceiptDetail() {
             </Alert>
           ) : null}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-            <div><span className="text-muted-foreground">Yard</span><br />{getYardName(receipt.yardId)}</div>
+            <div>
+              <span className="text-muted-foreground">Collection location</span>
+              <br />
+              {getYardName(
+                (receipt as { collectionLocationId?: string | null }).collectionLocationId || receipt.yardId,
+              )}
+            </div>
+            {(receipt as { accountingLocationId?: string | null }).accountingLocationId &&
+            (receipt as { accountingLocationId?: string | null }).accountingLocationId !==
+              ((receipt as { collectionLocationId?: string | null }).collectionLocationId || receipt.yardId) ? (
+              <div>
+                <span className="text-muted-foreground">Accounting location</span>
+                <br />
+                {getYardName((receipt as { accountingLocationId?: string | null }).accountingLocationId!)}
+              </div>
+            ) : (
+              <div>
+                <span className="text-muted-foreground">Yard</span>
+                <br />
+                {getYardName(receipt.yardId)}
+              </div>
+            )}
             <div>
               <span className="text-muted-foreground">Revenue head (Tally)</span>
               <br />

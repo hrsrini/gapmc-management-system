@@ -69,6 +69,7 @@ async function applyAdvanceAdjustmentIfNeeded(args: {
 export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
   purchaseId: string;
   createdBy: string;
+  req?: import("express").Request | null;
 }): Promise<{ receiptId: string | null }> {
   const [responseRow] = await db
     .select()
@@ -124,7 +125,9 @@ export async function issueMarketFeeReceiptForPurchaseTransaction(args: {
         : null;
 
     const created = await createIomsReceipt({
+      req: args.req ?? null,
       yardId: responseRow.yardId,
+      originalTransactionLocationId: responseRow.yardId,
       revenueHead: "MarketFee",
       payerName: licence?.firmName ?? snapName ?? responseRow.traderLicenceId,
       payerType: "TraderLicence",

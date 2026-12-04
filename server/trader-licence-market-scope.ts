@@ -27,12 +27,20 @@ export function requestHasCheckPostLicenceBypass(req: Request): boolean {
   return Boolean((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass);
 }
 
+export function requestHasHeadOfficeCentralBypass(req: Request): boolean {
+  return Boolean((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass);
+}
+
 export async function assertTraderLicenceAccessibleInUserScope(db: Db, req: Request, lic: LicRow): Promise<TraderLicenceScopeResult> {
   const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
   if (!scopedIds || scopedIds.length === 0) {
     return { ok: true };
   }
   if (req.user?.roles.some((r) => r.tier === "ADMIN")) {
+    return { ok: true };
+  }
+  // Active Login = Head Office — org-wide licences + entities.
+  if (requestHasHeadOfficeCentralBypass(req)) {
     return { ok: true };
   }
   // Check-post operators may transact against any active licence (org-wide).

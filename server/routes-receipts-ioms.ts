@@ -3,7 +3,7 @@
  * Receipt numbers: GAPLMB/[LOC]/[FY]/[HEAD]/[NNN]
  */
 import type { Express, Request } from "express";
-import { eq, desc, and, sql, inArray } from "drizzle-orm";
+import { eq, desc, and, or, sql, inArray } from "drizzle-orm";
 import QRCode from "qrcode";
 import { db } from "./db";
 import { yards, receiptSequence, iomsReceipts, paymentGatewayLog, rentInvoices, manualReceiptTypes, tallyLedgers } from "@shared/db-schema";
@@ -268,12 +268,29 @@ export async function createIomsReceipt(params: {
   premisesAssetId?: string | null;
   applicationRef?: string | null;
   narration?: string | null;
+  /** Request context for Active Login / HO collection dimensions (server-derived). */
+  req?: import("express").Request | null;
+  /** Override accounting location (defaults to yardId). */
+  accountingLocationId?: string | null;
+  collectionLocationId?: string | null;
+  originalTransactionLocationId?: string | null;
+  collectionAccountId?: string | null;
+  parentTransactionId?: string | null;
 }): Promise<{ id: string; receiptNo: string }> {
   if (params.counterDuesPayment) {
     assertCounterDuesPaymentMode(params.paymentMode);
   } else {
     assertPhase1PaymentMode(params.paymentMode);
   }
+
+  const { resolveReceiptLocationDimensions } = await import("./receipt-location-dimensions");
+  const loc = resolveReceiptLocationDimensions(params.req ?? null, {
+    accountingLocationId: String(params.accountingLocationId ?? params.yardId).trim(),
+    collectionLocationId: params.collectionLocationId,
+    originalTransactionLocationId: params.originalTransactionLocationId,
+    collectionAccountId: params.collectionAccountId,
+    parentTransactionId: params.parentTransactionId,
+  });
 
   const { normalizeM03ReceiptGstFields } = await import("./m03-receipt-gst-display");
   const gstNorm = await normalizeM03ReceiptGstFields({
@@ -303,13 +320,20 @@ export async function createIomsReceipt(params: {
   const maxAttempts = 5;
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const receiptNo = await generateNextReceiptNo(params.yardId, params.revenueHead);
+    // Series from collection location (HO series when HO collects for a yard).
+    const receiptNo = await generateNextReceiptNo(loc.seriesYardId, params.revenueHead);
     const id = nanoid();
     try {
       await db.insert(iomsReceipts).values({
         id,
         receiptNo,
-        yardId: params.yardId,
+        yardId: loc.yardId,
+        activeLoginLocationId: loc.activeLoginLocationId,
+        collectionLocationId: loc.collectionLocationId,
+        accountingLocationId: loc.accountingLocationId,
+        originalTransactionLocationId: loc.originalTransactionLocationId,
+        collectionAccountId: loc.collectionAccountId,
+        parentTransactionId: loc.parentTransactionId,
         revenueHead: params.revenueHead,
         payerName: params.payerName ?? null,
         payerType: params.payerType ?? null,
@@ -392,12 +416,24 @@ export function registerReceiptsIomsRoutes(app: Express) {
   app.get("/api/ioms/receipts", async (req, res) => {
     try {
       const { yardId, revenueHead, from, to, limit = "100" } = req.query;
+      const collectionLocationId =
+        typeof req.query.collectionLocationId === "string" ? req.query.collectionLocationId.trim() : "";
+      const accountingLocationId =
+        typeof req.query.accountingLocationId === "string" ? req.query.accountingLocationId.trim() : "";
       const conditions = [];
       const scopedIds = req.scopedLocationIds;
-      if (scopedIds && scopedIds.length > 0) {
-        conditions.push(inArray(iomsReceipts.yardId, scopedIds));
+      if (scopedIds && scopedIds.length > 0 && !req.headOfficeCentralBypass) {
+        conditions.push(
+          or(
+            inArray(iomsReceipts.yardId, scopedIds),
+            inArray(iomsReceipts.collectionLocationId, scopedIds),
+            inArray(iomsReceipts.accountingLocationId, scopedIds),
+          )!,
+        );
       }
       if (yardId && typeof yardId === "string") conditions.push(eq(iomsReceipts.yardId, yardId));
+      if (collectionLocationId) conditions.push(eq(iomsReceipts.collectionLocationId, collectionLocationId));
+      if (accountingLocationId) conditions.push(eq(iomsReceipts.accountingLocationId, accountingLocationId));
       if (revenueHead && typeof revenueHead === "string")
         conditions.push(eq(iomsReceipts.revenueHead, revenueHead));
       if (from && typeof from === "string")
@@ -573,7 +609,18 @@ export function registerReceiptsIomsRoutes(app: Express) {
       const [row] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, req.params.id));
       if (!row) return sendApiError(res, 404, "RECEIPT_NOT_FOUND", "Receipt not found");
       const scopedIds = req.scopedLocationIds;
-      if (scopedIds && scopedIds.length > 0 && !scopedIds.includes(row.yardId)) {
+      const locIds = [
+        row.yardId,
+        row.collectionLocationId,
+        row.accountingLocationId,
+        row.activeLoginLocationId,
+      ].filter((x): x is string => Boolean(x));
+      if (
+        scopedIds &&
+        scopedIds.length > 0 &&
+        !locIds.some((id) => scopedIds.includes(id)) &&
+        !req.headOfficeCentralBypass
+      ) {
         return sendApiError(res, 404, "RECEIPT_NOT_FOUND", "Receipt not found");
       }
       const isDuplicate = copy === "duplicate";
@@ -584,7 +631,12 @@ export function registerReceiptsIomsRoutes(app: Express) {
           return sendApiError(res, 403, "RECEIPT_DUPLICATE_DENIED", "Only DV/DA/Admin can print authorised duplicate receipts.");
         }
       }
-      const [yard] = await db.select({ name: yards.name }).from(yards).where(eq(yards.id, row.yardId)).limit(1);
+      const collectionId = row.collectionLocationId || row.yardId;
+      const [yard] = await db
+        .select({ name: yards.name })
+        .from(yards)
+        .where(eq(yards.id, collectionId))
+        .limit(1);
       const verifyBase =
         (process.env.PUBLIC_APP_URL && process.env.PUBLIC_APP_URL.replace(/\/$/, "")) ||
         `${req.protocol}://${req.get("host") || "localhost"}`;
@@ -925,7 +977,10 @@ export function registerReceiptsIomsRoutes(app: Express) {
         action: status === "Reversed" ? "ChequeDishonour" : "Update",
         recordId: id,
         beforeValue: existing,
-        afterValue: afterForAudit,
+        afterValue: {
+          ...afterForAudit,
+          activeLoginLocationId: req.user?.activeLoginLocationId ?? req.session?.activeLoginLocationId ?? null,
+        },
       }).catch((e) => console.error("Audit log failed:", e));
       if (status === "Reversed" && rentRecomputationNote) {
         const cfg = await getMergedSystemConfig();

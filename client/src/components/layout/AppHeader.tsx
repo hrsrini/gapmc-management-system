@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link } from 'wouter';
 import { useQuery } from '@tanstack/react-query';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, type LoginLocationOption } from '@/context/AuthContext';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -13,7 +13,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Bell, LogOut, ChevronRight, User, RotateCcw } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { useToast } from '@/hooks/use-toast';
+import { Bell, LogOut, ChevronRight, User, RotateCcw, MapPin, Loader2 } from 'lucide-react';
 import type { ActivityLog } from '@shared/schema';
 import { formatDisplayDateTime } from '@/lib/dateFormat';
 
@@ -39,8 +50,15 @@ interface AppHeaderProps {
 }
 
 export function AppHeader({ breadcrumbs = [] }: AppHeaderProps) {
-  const { user, logout } = useAuth();
+  const { user, logout, setActiveLoginLocation } = useAuth();
+  const { toast } = useToast();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [switchOpen, setSwitchOpen] = useState(false);
+  const [switchLocations, setSwitchLocations] = useState<LoginLocationOption[]>([]);
+  const [switchSelected, setSwitchSelected] = useState('');
+  const [switchLoading, setSwitchLoading] = useState(false);
+  const [switchSubmitting, setSwitchSubmitting] = useState(false);
+  const [openDraftCount, setOpenDraftCount] = useState(0);
   const readBeforeRef = useRef(getReadBefore());
   const [, setNotifyUpdate] = useState(0);
 
@@ -54,7 +72,6 @@ export function AppHeader({ breadcrumbs = [] }: AppHeaderProps) {
       : 0;
   const hasUnread = latestTimestamp > readBeforeRef.current;
 
-  // When dropdown opens, mark current notifications as read and re-render
   useEffect(() => {
     if (notificationsOpen) {
       const readBefore = Math.max(latestTimestamp, Date.now());
@@ -71,37 +88,131 @@ export function AppHeader({ breadcrumbs = [] }: AppHeaderProps) {
     setNotificationsOpen(false);
   };
 
+  const activeLoc = user?.activeLoginLocation;
+  const canSwitchLocation =
+    !user?.isAdmin &&
+    !(user?.roles ?? []).some((r) => r.tier === 'ADMIN') &&
+    (user?.availableLocations?.length ?? 0) > 1;
+
+  async function openSwitchDialog() {
+    setSwitchOpen(true);
+    setSwitchLoading(true);
+    setOpenDraftCount(0);
+    setSwitchSelected(user?.activeLoginLocationId ?? '');
+    try {
+      const [locRes, draftRes] = await Promise.all([
+        fetch('/api/auth/locations', { credentials: 'include' }),
+        fetch('/api/ioms/market/transaction-wizard?status=Draft&limit=50', { credentials: 'include' }).catch(
+          () => null,
+        ),
+      ]);
+      if (locRes.ok) {
+        const data = (await locRes.json()) as { locations?: LoginLocationOption[] };
+        const list = Array.isArray(data.locations) ? data.locations : [];
+        setSwitchLocations(list);
+        if (!switchSelected && list[0]?.id) setSwitchSelected(list[0].id);
+      }
+      if (draftRes && draftRes.ok) {
+        const draftData = await draftRes.json().catch(() => null);
+        const rows = Array.isArray(draftData)
+          ? draftData
+          : Array.isArray(draftData?.items)
+            ? draftData.items
+            : Array.isArray(draftData?.transactions)
+              ? draftData.transactions
+              : [];
+        setOpenDraftCount(rows.length);
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      setSwitchLoading(false);
+    }
+  }
+
+  async function confirmSwitch() {
+    if (!switchSelected || switchSelected === user?.activeLoginLocationId) {
+      setSwitchOpen(false);
+      return;
+    }
+    setSwitchSubmitting(true);
+    try {
+      const result = await setActiveLoginLocation(switchSelected);
+      if (!result.ok) {
+        toast({
+          title: 'Switch failed',
+          description: result.error ?? 'Could not switch Active Login Location',
+          variant: 'destructive',
+        });
+        return;
+      }
+      toast({
+        title: 'Location switched',
+        description:
+          result.message ??
+          'Active Login Location updated. Incomplete drafts remain under their original location.',
+      });
+      setSwitchOpen(false);
+      // Refresh scoped data after location change.
+      window.location.reload();
+    } finally {
+      setSwitchSubmitting(false);
+    }
+  }
+
   const initials = user?.name
     ? user.name
         .trim()
         .split(/\s+/)
         .map((w) => w[0])
         .slice(0, 2)
-        .join("")
-        .toUpperCase() || "?"
-    : "?";
+        .join('')
+        .toUpperCase() || '?'
+    : '?';
 
   return (
     <header className="flex items-center justify-between h-16 px-4 border-b bg-card">
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-4 min-w-0">
         <SidebarTrigger data-testid="button-sidebar-toggle" />
-        <nav className="flex items-center gap-1 text-sm">
+        <nav className="flex items-center gap-1 text-sm min-w-0">
           {breadcrumbs.map((crumb, index) => (
-            <div key={index} className="flex items-center gap-1">
-              {index > 0 && <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+            <div key={index} className="flex items-center gap-1 min-w-0">
+              {index > 0 && <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />}
               {crumb.href ? (
-                <Link href={crumb.href} className="text-muted-foreground hover:text-foreground">
+                <Link href={crumb.href} className="text-muted-foreground hover:text-foreground truncate">
                   {crumb.label}
                 </Link>
               ) : (
-                <span className="text-foreground font-medium">{crumb.label}</span>
+                <span className="text-foreground font-medium truncate">{crumb.label}</span>
               )}
             </div>
           ))}
         </nav>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 shrink-0">
+        {activeLoc ? (
+          <div className="hidden md:flex items-center gap-2 text-xs text-muted-foreground max-w-[14rem]">
+            <MapPin className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate" title={`${activeLoc.name} (${activeLoc.type})`}>
+              {activeLoc.name}
+              {activeLoc.code ? ` · ${activeLoc.code}` : ''}
+            </span>
+          </div>
+        ) : null}
+
+        {canSwitchLocation ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="hidden sm:inline-flex"
+            onClick={() => void openSwitchDialog()}
+            data-testid="button-switch-location"
+          >
+            Switch location
+          </Button>
+        ) : null}
+
         <DropdownMenu open={notificationsOpen} onOpenChange={setNotificationsOpen}>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="relative" data-testid="button-notifications" aria-label="Notifications">
@@ -153,17 +264,22 @@ export function AppHeader({ breadcrumbs = [] }: AppHeaderProps) {
                 </AvatarFallback>
               </Avatar>
               <span className="text-sm font-medium hidden sm:inline-block">
-                {user?.name ?? user?.email ?? "User"}
+                {user?.name ?? user?.email ?? 'User'}
               </span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuLabel className="font-normal">
               <div className="flex flex-col gap-0.5">
-                <span className="font-medium">{user?.name ?? "User"}</span>
+                <span className="font-medium">{user?.name ?? 'User'}</span>
                 {user?.email && (
                   <span className="text-xs text-muted-foreground font-normal">{user.email}</span>
                 )}
+                {activeLoc ? (
+                  <span className="text-xs text-muted-foreground font-normal">
+                    Login: {activeLoc.name}
+                  </span>
+                ) : null}
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
@@ -171,11 +287,20 @@ export function AppHeader({ breadcrumbs = [] }: AppHeaderProps) {
               <User className="h-4 w-4 mr-2" />
               Profile
             </DropdownMenuItem>
-            {!user?.isAdmin && !user?.roles?.some((r) => r.tier === "ADMIN") ? (
+            {canSwitchLocation ? (
+              <DropdownMenuItem
+                data-testid="menu-switch-location"
+                onClick={() => void openSwitchDialog()}
+              >
+                <MapPin className="h-4 w-4 mr-2" />
+                Switch location
+              </DropdownMenuItem>
+            ) : null}
+            {!user?.isAdmin && !user?.roles?.some((r) => r.tier === 'ADMIN') ? (
               <DropdownMenuItem
                 data-testid="menu-change-password"
                 onClick={() => {
-                  window.location.href = "/change-password";
+                  window.location.href = '/change-password';
                 }}
               >
                 Change password
@@ -189,6 +314,75 @@ export function AppHeader({ breadcrumbs = [] }: AppHeaderProps) {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+
+      <Dialog open={switchOpen} onOpenChange={setSwitchOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Switch Active Login Location</DialogTitle>
+            <DialogDescription>
+              Incomplete transactions stay under their original location. Confirm before switching if you
+              have drafts in progress.
+            </DialogDescription>
+          </DialogHeader>
+          {switchLoading ? (
+            <div className="flex items-center justify-center py-8 text-muted-foreground">
+              <Loader2 className="h-5 w-5 animate-spin mr-2" />
+              Loading…
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {openDraftCount > 0 ? (
+                <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                  You have {openDraftCount} open market draft(s) in the current location scope. They will
+                  remain at their original transaction location after switching.
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Switch only when you are ready to operate under a different location for this session.
+                </p>
+              )}
+              <RadioGroup value={switchSelected} onValueChange={setSwitchSelected} className="space-y-2">
+                {switchLocations.map((loc) => (
+                  <label
+                    key={loc.id}
+                    htmlFor={`switch-loc-${loc.id}`}
+                    className="flex items-start gap-3 rounded-md border p-3 cursor-pointer hover:bg-muted/50 has-[:checked]:border-primary"
+                  >
+                    <RadioGroupItem value={loc.id} id={`switch-loc-${loc.id}`} className="mt-1" />
+                    <div>
+                      <Label htmlFor={`switch-loc-${loc.id}`} className="font-medium cursor-pointer">
+                        {loc.name}
+                        {loc.code ? ` (${loc.code})` : ''}
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        {loc.type} · {loc.assignment}
+                      </p>
+                    </div>
+                  </label>
+                ))}
+              </RadioGroup>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSwitchOpen(false)} disabled={switchSubmitting}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void confirmSwitch()}
+              disabled={
+                switchSubmitting ||
+                switchLoading ||
+                !switchSelected ||
+                switchSelected === user?.activeLoginLocationId
+              }
+              data-testid="button-confirm-switch-location"
+            >
+              {switchSubmitting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+              Confirm switch
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </header>
   );
 }

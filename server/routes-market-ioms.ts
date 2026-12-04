@@ -602,6 +602,7 @@ export function registerMarketIomsRoutes(app: Express) {
 
       const createdBy = req.user?.id ?? "system";
       const created = await createIomsReceipt({
+        req,
         yardId: lic.yardId,
         revenueHead: "MarketFee",
         payerName: lic.firmName ?? traderLicenceId,
@@ -1219,6 +1220,7 @@ export function registerMarketIomsRoutes(app: Express) {
       }
 
       const receipt = await createIomsReceipt({
+        req,
         yardId: lic.yardId,
         revenueHead: MARKET_FEE_ADVANCE_DEPOSIT_HEAD,
         payerName: lic.firmName ?? traderLicenceId,
@@ -1397,6 +1399,7 @@ export function registerMarketIomsRoutes(app: Express) {
       });
 
       const receipt = await createIomsReceipt({
+        req,
         yardId: lic.yardId,
         revenueHead: MARKET_FEE_ADVANCE_REFUND_HEAD,
         payerName: lic.firmName ?? traderLicenceId,
@@ -1455,7 +1458,9 @@ export function registerMarketIomsRoutes(app: Express) {
     try {
       const from = String(req.query.from ?? "").trim(); // YYYY-MM-DD (optional)
       const to = String(req.query.to ?? "").trim(); // YYYY-MM-DD (optional)
-      const yardId = String(req.query.yardId ?? "").trim(); // optional
+      const yardId = String(req.query.yardId ?? "").trim(); // optional — accounting / legacy yard
+      const collectionLocationId = String(req.query.collectionLocationId ?? "").trim();
+      const accountingLocationId = String(req.query.accountingLocationId ?? "").trim();
       const traderLicenceId = String(req.query.traderLicenceId ?? "").trim(); // optional
       const commodityId = String(req.query.commodityId ?? "").trim(); // optional
 
@@ -1465,8 +1470,18 @@ export function registerMarketIomsRoutes(app: Express) {
       const toIso = to && iso.test(to) ? to : "";
 
       const conds = [eq(iomsReceipts.revenueHead, "MarketFee"), inArray(iomsReceipts.status, ["Paid", "Reconciled"])];
-      if (scopedIds && scopedIds.length > 0) conds.push(inArray(iomsReceipts.yardId, scopedIds));
+      if (scopedIds && scopedIds.length > 0 && !req.headOfficeCentralBypass) {
+        conds.push(
+          or(
+            inArray(iomsReceipts.yardId, scopedIds),
+            inArray(iomsReceipts.collectionLocationId, scopedIds),
+            inArray(iomsReceipts.accountingLocationId, scopedIds),
+          )!,
+        );
+      }
       if (yardId) conds.push(eq(iomsReceipts.yardId, yardId));
+      if (collectionLocationId) conds.push(eq(iomsReceipts.collectionLocationId, collectionLocationId));
+      if (accountingLocationId) conds.push(eq(iomsReceipts.accountingLocationId, accountingLocationId));
       if (traderLicenceId) conds.push(eq(iomsReceipts.payerRefId, traderLicenceId));
       if (fromIso) conds.push(gte(sql`substring(${iomsReceipts.createdAt}, 1, 10)`, fromIso));
       if (toIso) conds.push(lte(sql`substring(${iomsReceipts.createdAt}, 1, 10)`, toIso));
@@ -1476,6 +1491,9 @@ export function registerMarketIomsRoutes(app: Express) {
           id: iomsReceipts.id,
           receiptNo: iomsReceipts.receiptNo,
           yardId: iomsReceipts.yardId,
+          collectionLocationId: iomsReceipts.collectionLocationId,
+          accountingLocationId: iomsReceipts.accountingLocationId,
+          activeLoginLocationId: iomsReceipts.activeLoginLocationId,
           payerRefId: iomsReceipts.payerRefId,
           payerName: iomsReceipts.payerName,
           paymentMode: iomsReceipts.paymentMode,
@@ -1530,6 +1548,8 @@ export function registerMarketIomsRoutes(app: Express) {
         from: fromIso || null,
         to: toIso || null,
         yardId: yardId || null,
+        collectionLocationId: collectionLocationId || null,
+        accountingLocationId: accountingLocationId || null,
         traderLicenceId: traderLicenceId || null,
         commodityId: commodityId || null,
         count: filteredReceipts.length,
@@ -2415,7 +2435,7 @@ export function registerMarketIomsRoutes(app: Express) {
       });
       await persistAllocatedTransactionNoIfMissing(id, transactionNo);
       const createdBy = req.user?.id ?? "system";
-      await issueMarketFeeReceiptForPurchaseTransaction({ purchaseId: id, createdBy });
+      await issueMarketFeeReceiptForPurchaseTransaction({ purchaseId: id, createdBy, req });
       const [row] = await db.select().from(purchaseTransactions).where(eq(purchaseTransactions.id, id));
       if (row) {
         writeAuditLog(req, { module: "Market", action: "Create", recordId: id, afterValue: row }).catch((e) => console.error("Audit log failed:", e));
@@ -2492,7 +2512,7 @@ export function registerMarketIomsRoutes(app: Express) {
             daUser: existing.daUser ?? existing.doUser ?? createdBy,
           })
           .where(eq(purchaseTransactions.id, id));
-        await issueMarketFeeReceiptForPurchaseTransaction({ purchaseId: id, createdBy });
+        await issueMarketFeeReceiptForPurchaseTransaction({ purchaseId: id, createdBy, req });
         const [row] = await db.select().from(purchaseTransactions).where(eq(purchaseTransactions.id, id));
         if (!row) return sendApiError(res, 404, "PURCHASE_TX_NOT_FOUND", "Not found");
         writeAuditLog(req, { module: "Market", action: "ApproveImmediate", recordId: id, afterValue: row }).catch(
@@ -2739,7 +2759,7 @@ export function registerMarketIomsRoutes(app: Express) {
       // ensure a MarketFee receipt exists and link it back.
       if (statusChange && newStatus === "Approved") {
         const createdBy = req.user?.id ?? "system";
-        await issueMarketFeeReceiptForPurchaseTransaction({ purchaseId: responseRow.id, createdBy });
+        await issueMarketFeeReceiptForPurchaseTransaction({ purchaseId: responseRow.id, createdBy, req });
         const [updated] = await db
           .select()
           .from(purchaseTransactions)
@@ -3030,6 +3050,25 @@ export function registerMarketIomsRoutes(app: Express) {
       const ts = nowIso();
       const createdAt = existingReturn?.createdAt ?? ts;
 
+      // HO Active Login updating a return for a licence home yard outside HO itself:
+      // require an explicit change reason + audit.
+      const changeReason = String(body.changeReason ?? body.reason ?? "").trim();
+      if (
+        isUpdate &&
+        req.headOfficeCentralBypass &&
+        lic.yardId &&
+        req.user?.activeLoginLocationId &&
+        lic.yardId !== req.user.activeLoginLocationId &&
+        !changeReason
+      ) {
+        return sendApiError(
+          res,
+          400,
+          "MKT_RETURN_CHANGE_REASON_REQUIRED",
+          "Change reason is required when Head Office updates a return for another yard.",
+        );
+      }
+
       if (!Array.isArray(linesRaw)) {
         return sendApiError(res, 400, "MKT_RETURN_LINES", "lines must be an array");
       }
@@ -3195,7 +3234,10 @@ export function registerMarketIomsRoutes(app: Express) {
           module: "Market",
           action: isUpdate ? "UpdateReturn" : "CreateReturn",
           recordId: id,
-          afterValue: row,
+          afterValue: {
+            ...row,
+            ...(changeReason ? { changeReason, activeLoginLocationId: req.user?.activeLoginLocationId ?? null } : {}),
+          },
         }).catch((e) => console.error("Audit log failed:", e));
       }
       res.status(isUpdate ? 200 : 201).json({ ...row, lines: lineRows, updated: isUpdate });

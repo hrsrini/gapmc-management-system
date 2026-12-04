@@ -2,6 +2,7 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 
 export const AUTH_401_EVENT = "gapmc:auth-401";
 export const AUTH_403_EVENT = "gapmc:auth-403";
+export const AUTH_LOCATION_REQUIRED_EVENT = "gapmc:auth-location-required";
 
 function notify401(): void {
   if (typeof window !== "undefined") {
@@ -13,6 +14,24 @@ function notify403(): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(AUTH_403_EVENT));
   }
+}
+
+function notifyLocationRequired(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(AUTH_LOCATION_REQUIRED_EVENT));
+  }
+}
+
+function handleForbiddenResponse(code?: string): void {
+  if (code === "AUTH_LOCATION_REQUIRED") {
+    notifyLocationRequired();
+    return;
+  }
+  if (code === "AUTH_PASSWORD_CHANGE_REQUIRED") {
+    // ProtectedRoute / change-password page handles this; do not send to access-denied.
+    return;
+  }
+  notify403();
 }
 
 /** JSON body from `sendApiError` — machine code plus human `error` message. */
@@ -71,16 +90,18 @@ export async function fetchApiGet<T>(url: string): Promise<T> {
     throw new Error(`${res.status}: ${msg}`);
   }
   if (res.status === 403) {
-    notify403();
     const text = await res.text();
     let msg = ADMIN_403_MESSAGE;
+    let code: string | undefined;
     try {
-      const d = JSON.parse(text) as { error?: string };
+      const d = JSON.parse(text) as { error?: string; code?: string };
       if (typeof d?.error === "string") msg = d.error;
+      if (typeof d?.code === "string") code = d.code;
     } catch {
       /* keep default */
     }
-    throw new Error(msg);
+    handleForbiddenResponse(code);
+    throw new ApiUserError(msg, code);
   }
 
   await throwIfResNotOk(res);
@@ -117,7 +138,16 @@ export async function apiRequest(
   });
 
   if (res.status === 401) notify401();
-  else if (res.status === 403) notify403();
+  else if (res.status === 403) {
+    // Peek code without consuming body for throwIfResNotOk — clone.
+    try {
+      const clone = res.clone();
+      const env = await readApiErrorEnvelope(clone);
+      handleForbiddenResponse(env.code);
+    } catch {
+      notify403();
+    }
+  }
   await throwIfResNotOk(res);
   return res;
 }

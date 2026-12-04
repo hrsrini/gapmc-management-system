@@ -339,6 +339,7 @@ export async function finalizeMarketTransaction(args: {
   paymentDetail?: Record<string, unknown>;
   paidAmount?: number;
   createdBy: string;
+  req?: import("express").Request | null;
 }): Promise<{ receiptId: string; receiptNo: string }> {
   const [tx] = await db.select().from(marketTransactions).where(eq(marketTransactions.id, args.transactionId)).limit(1);
   if (!tx) throw Object.assign(new Error("Transaction not found"), { code: "MKT_TX_NOT_FOUND" });
@@ -346,6 +347,24 @@ export async function finalizeMarketTransaction(args: {
     throw Object.assign(new Error("Transaction already finalized"), { code: "MKT_TX_ALREADY_FINALIZED" });
   }
   if (tx.status === "Voided") throw Object.assign(new Error("Transaction is voided"), { code: "MKT_TX_VOIDED" });
+
+  // Drafts keep Original Transaction Location; yard Active Login must match entry location
+  // (HO Active Login may finalize cross-yard drafts).
+  const activeLogin = String(args.req?.user?.activeLoginLocationId ?? "").trim();
+  if (
+    activeLogin &&
+    !args.req?.headOfficeCentralBypass &&
+    !args.req?.user?.isAdmin &&
+    tx.entryLocationId &&
+    activeLogin !== tx.entryLocationId
+  ) {
+    throw Object.assign(
+      new Error(
+        "Active Login Location does not match this draft’s original transaction location. Switch location or cancel the draft.",
+      ),
+      { code: "MKT_TX_LOCATION_MISMATCH" },
+    );
+  }
 
   const caseType = tx.caseType as MarketTransactionCaseId;
   const lineRows = await db
@@ -471,7 +490,9 @@ export async function finalizeMarketTransaction(args: {
     : undefined;
 
   const created = await createIomsReceipt({
+    req: args.req ?? null,
     yardId: tx.entryLocationId,
+    originalTransactionLocationId: tx.entryLocationId,
     revenueHead: calc.receiptRevenueHead,
     payerName: String(payerName),
     payerType: canonicalPayerLicenceId ? "TraderLicence" : "WalkIn",
@@ -547,6 +568,7 @@ export async function submitMarketTransactionWizard(args: {
   paymentDetail?: Record<string, unknown>;
   paidAmount?: number;
   createdBy: string;
+  req?: import("express").Request | null;
 }): Promise<{
   id: string;
   transactionNo: string;
@@ -561,6 +583,7 @@ export async function submitMarketTransactionWizard(args: {
     paymentDetail: args.paymentDetail,
     paidAmount: args.paidAmount ?? draft.calculation.totalPayable,
     createdBy: args.createdBy,
+    req: args.req ?? null,
   });
   return {
     id: draft.id,
@@ -1734,6 +1757,11 @@ export async function recordSecurityDepositRefund(args: {
   });
 
   const refundReceipt = await createIomsReceipt({
+    // Case-E SD refund stays on the exit Checkpost (not HO collection series).
+    collectionLocationId: args.checkPostId,
+    accountingLocationId: args.checkPostId,
+    originalTransactionLocationId: tx.entryLocationId,
+    parentTransactionId: origReceipt?.id ?? tx.id,
     yardId: args.checkPostId,
     revenueHead: CASE_E_SD_REFUND_REVENUE_HEAD,
     payerName: String(payerName),

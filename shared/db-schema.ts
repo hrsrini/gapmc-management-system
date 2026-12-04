@@ -405,7 +405,23 @@ export const paymentGatewayLog = gapmc.table("payment_gateway_log", {
 export const iomsReceipts = gapmc.table("ioms_receipts", {
   id: text("id").primaryKey(),
   receiptNo: text("receipt_no").notNull().unique(),
+  /**
+   * Legacy primary location column. New writes set this to accounting_location_id
+   * (settlement / yard-wise reporting). Receipt series uses collection_location_id.
+   */
   yardId: text("yard_id").notNull(),
+  /** Session Active Login Location at time of collection. */
+  activeLoginLocationId: text("active_login_location_id"),
+  /** Where money was collected (HO receipt series when HO collects for a yard). */
+  collectionLocationId: text("collection_location_id"),
+  /** Accounting / liability yard (trader or premises home yard). */
+  accountingLocationId: text("accounting_location_id"),
+  /** Original transaction / draft location (may differ after location switch). */
+  originalTransactionLocationId: text("original_transaction_location_id"),
+  /** Optional bank / collection account id used for this receipt. */
+  collectionAccountId: text("collection_account_id"),
+  /** Optional parent transaction id (refunds / adjustments). */
+  parentTransactionId: text("parent_transaction_id"),
   revenueHead: text("revenue_head").notNull(), // Rent | GSTInvoice | RentArrearsInterest | MarketFee | LicenceFee | SecurityDeposit | Miscellaneous
   payerName: text("payer_name"),
   payerType: text("payer_type"),

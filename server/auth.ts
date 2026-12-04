@@ -9,6 +9,11 @@ import { db } from "./db";
 import { users, employees, userRoles, roles, userYards, rolePermissions, permissions, yards } from "@shared/db-schema";
 import { ensureEmployeeRecordForUser } from "./ensure-user-employee";
 import { getMergedSystemConfig } from "./system-config";
+import {
+  listAllActiveYards,
+  resolveLoginLocationOptions,
+  type LoginLocationOption,
+} from "./active-login-location";
 
 export interface AuthUser {
   id: string;
@@ -26,6 +31,15 @@ export interface AuthUser {
   forcePasswordChange: boolean;
   /** True when any role tier is ADMIN. */
   isAdmin: boolean;
+  /** Session Active Login Location (null until selected / auto-set). */
+  activeLoginLocationId?: string | null;
+  activeLoginLocation?: LoginLocationOption | null;
+  /** True when user must pick a location before continuing. */
+  needsLocationSelection?: boolean;
+  /** Locations available for Active Login selection. */
+  availableLocations?: LoginLocationOption[];
+  /** Active Login is Head Office — centralised ops. */
+  headOfficeCentralBypass?: boolean;
 }
 
 declare global {
@@ -38,6 +52,8 @@ declare global {
        * even when the licence registration yard is outside their assigned locations.
        */
       checkPostLicenceBypass?: boolean;
+      /** Active Login location is HO — org-wide licences/entities and cross-yard collections. */
+      headOfficeCentralBypass?: boolean;
     }
   }
 }
@@ -50,6 +66,8 @@ declare module "express-session" {
     /** When MFA is required but not yet enrolled/verified, allow only MFA endpoints. */
     mfaPending?: boolean;
     mfaTempSecret?: string;
+    /** Location-Based Login: single Active Login Location for this session. */
+    activeLoginLocationId?: string;
   }
 }
 
@@ -199,15 +217,56 @@ export async function requireAuthApi(req: Request, res: Response, next: NextFunc
       return;
     }
     req.user = user;
-    req.scopedLocationIds = user.yardIds;
     req.checkPostLicenceBypass = false;
+    req.headOfficeCentralBypass = false;
+
+    // Check-post operators (any CheckPost in assigned yards) — retain org-wide licence access.
     if (user.yardIds.length > 0 && !user.isAdmin) {
       const locTypes = await db
         .select({ type: yards.type })
         .from(yards)
         .where(inArray(yards.id, user.yardIds));
-      // Any CheckPost assignment → organisation-wide trader-licence access for M-04/checkpost ops.
       req.checkPostLicenceBypass = locTypes.some((r) => String(r.type) === "CheckPost");
+    }
+
+    const availableLocations = user.isAdmin
+      ? ([] as LoginLocationOption[])
+      : await resolveLoginLocationOptions({
+          employeeId: user.employeeId,
+          fallbackYardIds: user.yardIds,
+        });
+    user.availableLocations = availableLocations;
+
+    let activeId = String(req.session.activeLoginLocationId ?? "").trim() || null;
+    if (activeId && !availableLocations.some((l) => l.id === activeId)) {
+      activeId = null;
+      delete req.session.activeLoginLocationId;
+    }
+
+    // Auto-select when exactly one location (non-Admin).
+    if (!user.isAdmin && !activeId && availableLocations.length === 1) {
+      activeId = availableLocations[0]!.id;
+      req.session.activeLoginLocationId = activeId;
+    }
+
+    const activeLoc = activeId ? availableLocations.find((l) => l.id === activeId) ?? null : null;
+    user.activeLoginLocationId = activeId;
+    user.activeLoginLocation = activeLoc ?? null;
+    user.needsLocationSelection = !user.isAdmin && availableLocations.length > 1 && !activeId;
+    user.headOfficeCentralBypass = Boolean(activeLoc && String(activeLoc.type) === "HO");
+    req.headOfficeCentralBypass = user.headOfficeCentralBypass === true;
+
+    if (user.isAdmin) {
+      // Admin: keep broad scope (all assigned / unrestricted when empty treated as all by callers).
+      req.scopedLocationIds = user.yardIds;
+    } else if (user.headOfficeCentralBypass) {
+      const all = await listAllActiveYards();
+      req.scopedLocationIds = all.map((y) => y.id);
+    } else if (activeId) {
+      req.scopedLocationIds = [activeId];
+    } else {
+      // No location yet — empty scope until selection (API gated below).
+      req.scopedLocationIds = [];
     }
 
     // Mandatory password change: block all APIs except me / logout / change-password.
@@ -225,6 +284,29 @@ export async function requireAuthApi(req: Request, res: Response, next: NextFunc
           403,
           "AUTH_PASSWORD_CHANGE_REQUIRED",
           "You must change your password before continuing.",
+        );
+        return;
+      }
+    }
+
+    // Location selection required before other APIs.
+    if (user.needsLocationSelection) {
+      const path = req.path;
+      const method = req.method;
+      const allowed =
+        (path === "/api/auth/me" && method === "GET") ||
+        (path === "/api/auth/locations" && method === "GET") ||
+        (path === "/api/auth/active-location" && method === "POST") ||
+        (path === "/api/auth/logout" && method === "POST") ||
+        (path === "/api/auth/change-password" && method === "POST") ||
+        (path === "/api/auth/password-policy" && method === "GET") ||
+        path.startsWith("/api/auth/mfa");
+      if (!allowed) {
+        sendApiError(
+          res,
+          403,
+          "AUTH_LOCATION_REQUIRED",
+          "Select an Active Login Location to continue.",
         );
         return;
       }

@@ -433,8 +433,20 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
       phone: yards.phone,
     })
     .from(yards)
-    .where(eq(yards.id, receipt.yardId))
+    .where(eq(yards.id, receipt.collectionLocationId || receipt.yardId))
     .limit(1);
+
+  let accountingYardName: string | null = null;
+  const accountingId = String(receipt.accountingLocationId ?? receipt.yardId ?? "").trim();
+  const collectionId = String(receipt.collectionLocationId ?? receipt.yardId ?? "").trim();
+  if (accountingId && accountingId !== collectionId) {
+    const [accYard] = await db
+      .select({ name: yards.name, code: yards.code })
+      .from(yards)
+      .where(eq(yards.id, accountingId))
+      .limit(1);
+    accountingYardName = accYard?.name?.trim() || accYard?.code?.trim() || accountingId;
+  }
 
   let payerDisplayName = String(receipt.payerName ?? receipt.payerRefId ?? "—");
   try {
@@ -460,6 +472,10 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
   let remarks = await buildRemarks(receipt);
   if (String(receipt.sourceModule ?? "").trim() === "M-03-ADV-DEPOSIT") {
     remarks = "Advance rent deposit. Adjustable against rent invoices for the premises.";
+  }
+  if (accountingYardName) {
+    const note = `Accounting location: ${accountingYardName}`;
+    remarks = remarks ? `${remarks} (${note})` : note;
   }
 
   const marketFeeDetail =

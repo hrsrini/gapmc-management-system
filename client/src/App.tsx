@@ -12,6 +12,7 @@ import { Auth403Listener } from "@/components/Auth403Listener";
 
 import Login from "@/pages/Login";
 import ChangePassword from "@/pages/ChangePassword";
+import SelectLoginLocation from "@/pages/SelectLoginLocation";
 import { DashboardRouteGate, WelcomeRouteGate } from "@/components/HomeRouteGate";
 import RentInvoiceList from "@/pages/rent/RentInvoiceList";
 import RentInvoiceForm from "@/pages/rent/RentInvoiceForm";
@@ -181,6 +182,11 @@ function Router() {
       <Route path="/change-password">
         <ProtectedRoute allowForcePasswordChange>
           <ChangePassword />
+        </ProtectedRoute>
+      </Route>
+      <Route path="/select-location">
+        <ProtectedRoute allowLocationSelection>
+          <SelectLoginLocation />
         </ProtectedRoute>
       </Route>
       <Route path="/dashboard">

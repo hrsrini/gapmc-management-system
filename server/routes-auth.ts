@@ -21,6 +21,8 @@ import {
   passwordMinLength,
 } from "@shared/password-policy-br-usr-10";
 import { assertPasswordComplexityBrUsr10, HrEmployeeRuleError } from "./hr-employee-rules";
+import { resolveLoginLocationOptions } from "./active-login-location";
+import { writeAuditLog } from "./audit";
 
 function saveSession(req: Request): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -32,6 +34,39 @@ function destroySession(req: Request): Promise<void> {
   return new Promise((resolve, reject) => {
     req.session.destroy((err) => (err ? reject(err) : resolve()));
   });
+}
+
+/** After credentials ok: auto-set Active Login when exactly one location. */
+async function applyActiveLoginAfterAuth(req: Request, authUser: AuthUser): Promise<AuthUser> {
+  if (authUser.isAdmin) {
+    authUser.needsLocationSelection = false;
+    authUser.availableLocations = [];
+    authUser.activeLoginLocationId = null;
+    authUser.activeLoginLocation = null;
+    authUser.headOfficeCentralBypass = false;
+    return authUser;
+  }
+  const locs = await resolveLoginLocationOptions({
+    employeeId: authUser.employeeId,
+    fallbackYardIds: authUser.yardIds,
+  });
+  authUser.availableLocations = locs;
+  let activeId = String(req.session.activeLoginLocationId ?? "").trim() || null;
+  if (activeId && !locs.some((l) => l.id === activeId)) {
+    activeId = null;
+    delete req.session.activeLoginLocationId;
+  }
+  if (!activeId && locs.length === 1) {
+    activeId = locs[0]!.id;
+    req.session.activeLoginLocationId = activeId;
+    await saveSession(req);
+  }
+  const active = activeId ? locs.find((l) => l.id === activeId) ?? null : null;
+  authUser.activeLoginLocationId = activeId;
+  authUser.activeLoginLocation = active;
+  authUser.needsLocationSelection = locs.length > 1 && !activeId;
+  authUser.headOfficeCentralBypass = Boolean(active && String(active.type) === "HO");
+  return authUser;
 }
 
 /** Plain JSON shape for the client (explicit fields + snake_case mirrors for older clients). */
@@ -52,6 +87,11 @@ function authUserToJson(u: AuthUser) {
     forcePasswordChange: u.forcePasswordChange === true,
     force_password_change: u.forcePasswordChange === true,
     isAdmin: u.isAdmin === true,
+    activeLoginLocationId: u.activeLoginLocationId ?? null,
+    activeLoginLocation: u.activeLoginLocation ?? null,
+    needsLocationSelection: u.needsLocationSelection === true,
+    availableLocations: u.availableLocations ?? [],
+    headOfficeCentralBypass: u.headOfficeCentralBypass === true,
   };
 }
 
@@ -138,7 +178,8 @@ export function registerPublicAuthRoutes(app: Express) {
           console.error("[auth/login] loadAuthUser returned empty employeeId", { userId: user.id });
           return sendApiError(res, 500, "INTERNAL_ERROR", "Login failed");
         }
-        return res.json({ user: authUserToJson(authUser) });
+        const withLoc = await applyActiveLoginAfterAuth(req, authUser);
+        return res.json({ user: authUserToJson(withLoc) });
       }
 
       // MFA enabled
@@ -196,7 +237,8 @@ export function registerPublicAuthRoutes(app: Express) {
         console.error("[auth/login] loadAuthUser returned empty employeeId", { userId: user.id });
         return sendApiError(res, 500, "INTERNAL_ERROR", "Login failed");
       }
-      return res.json({ user: authUserToJson(authUser) });
+      const withLoc = await applyActiveLoginAfterAuth(req, authUser);
+      return res.json({ user: authUserToJson(withLoc) });
     } catch (e) {
       console.error(e);
       return sendApiError(res, 500, "INTERNAL_ERROR", "Login failed");
@@ -282,6 +324,82 @@ export function registerAuthMeRoute(app: Express) {
       return sendApiError(res, 401, "AUTH_NOT_AUTHENTICATED", "Not authenticated");
     }
     return res.json({ user: authUserToJson(req.user) });
+  });
+
+  app.get("/api/auth/locations", async (req, res) => {
+    try {
+      if (!req.user) {
+        return sendApiError(res, 401, "AUTH_NOT_AUTHENTICATED", "Not authenticated");
+      }
+      if (req.user.isAdmin) {
+        return res.json({ locations: [], activeLoginLocationId: null });
+      }
+      const locations = await resolveLoginLocationOptions({
+        employeeId: req.user.employeeId,
+        fallbackYardIds: req.user.yardIds,
+      });
+      return res.json({
+        locations,
+        activeLoginLocationId: req.session.activeLoginLocationId ?? null,
+      });
+    } catch (e) {
+      console.error(e);
+      return sendApiError(res, 500, "INTERNAL_ERROR", "Failed to list login locations");
+    }
+  });
+
+  app.post("/api/auth/active-location", async (req, res) => {
+    try {
+      if (!req.user) {
+        return sendApiError(res, 401, "AUTH_NOT_AUTHENTICATED", "Not authenticated");
+      }
+      if (req.user.isAdmin) {
+        return sendApiError(res, 400, "AUTH_LOCATION_ADMIN", "Admin sessions do not use Active Login Location.");
+      }
+      const locationId = String((req.body as { locationId?: string })?.locationId ?? "").trim();
+      if (!locationId) {
+        return sendApiError(res, 400, "AUTH_LOCATION_REQUIRED_FIELD", "locationId is required");
+      }
+      const locations = await resolveLoginLocationOptions({
+        employeeId: req.user.employeeId,
+        fallbackYardIds: req.user.yardIds,
+      });
+      const chosen = locations.find((l) => l.id === locationId);
+      if (!chosen) {
+        return sendApiError(
+          res,
+          403,
+          "AUTH_LOCATION_DENIED",
+          "Selected location is not assigned to your Primary Posting or Additional Charge.",
+        );
+      }
+      const previous = req.session.activeLoginLocationId ?? null;
+      req.session.activeLoginLocationId = locationId;
+      await saveSession(req);
+      writeAuditLog(req, {
+        module: "Auth",
+        action: "Update",
+        recordId: req.user.id,
+        beforeValue: { activeLoginLocationId: previous },
+        afterValue: { activeLoginLocationId: locationId, location: chosen },
+      }).catch(() => {});
+      const authUser = await loadAuthUser(req.user.id);
+      if (!authUser) {
+        return sendApiError(res, 401, "AUTH_SESSION_INVALID", "Session invalid");
+      }
+      const withLoc = await applyActiveLoginAfterAuth(req, authUser);
+      return res.json({
+        ok: true,
+        user: authUserToJson(withLoc),
+        message:
+          previous && previous !== locationId
+            ? "Active Login Location switched. Incomplete drafts stay under their original location."
+            : "Active Login Location set.",
+      });
+    } catch (e) {
+      console.error(e);
+      return sendApiError(res, 500, "INTERNAL_ERROR", "Failed to set Active Login Location");
+    }
   });
 
   /** Password policy hint for the logged-in user (Admin vs Employee length). */

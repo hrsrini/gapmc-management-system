@@ -2,6 +2,15 @@ import { createContext, useContext, useState, useEffect, useCallback, type React
 import { useLocation } from 'wouter';
 import { AUTH_401_EVENT } from '@/lib/queryClient';
 
+export type LoginLocationOption = {
+  id: string;
+  name: string;
+  code: string;
+  type: string;
+  assignment: 'Primary' | 'Additional';
+  section?: string | null;
+};
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -16,6 +25,11 @@ export interface AuthUser {
   /** Must change password before using the app. */
   forcePasswordChange?: boolean;
   isAdmin?: boolean;
+  activeLoginLocationId?: string | null;
+  activeLoginLocation?: LoginLocationOption | null;
+  needsLocationSelection?: boolean;
+  availableLocations?: LoginLocationOption[];
+  headOfficeCentralBypass?: boolean;
 }
 
 interface LoginResult {
@@ -26,6 +40,7 @@ interface LoginResult {
   mfaEnrolled?: boolean;
   mfaMessage?: string;
   forcePasswordChange?: boolean;
+  needsLocationSelection?: boolean;
 }
 
 /** Map older API / proxy messages so UI always mentions username + email. */
@@ -44,6 +59,20 @@ function employeeIdFromApiUser(u: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+function loginLocationFromApi(raw: unknown): LoginLocationOption | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !o.id) return null;
+  return {
+    id: o.id,
+    name: typeof o.name === 'string' ? o.name : '',
+    code: typeof o.code === 'string' ? o.code : '',
+    type: typeof o.type === 'string' ? o.type : 'Yard',
+    assignment: o.assignment === 'Additional' ? 'Additional' : 'Primary',
+    section: typeof o.section === 'string' ? o.section : o.section === null ? null : null,
+  };
+}
+
 function authUserFromApiPayload(raw: unknown): AuthUser | null {
   if (!raw || typeof raw !== 'object') return null;
   const u = raw as Record<string, unknown>;
@@ -53,6 +82,11 @@ function authUserFromApiPayload(raw: unknown): AuthUser | null {
     u.isAdmin === true ||
     (Array.isArray(u.roles) &&
       (u.roles as { tier?: string }[]).some((r) => r?.tier === 'ADMIN'));
+  const availableLocations = Array.isArray(u.availableLocations)
+    ? (u.availableLocations as unknown[])
+        .map(loginLocationFromApi)
+        .filter((x): x is LoginLocationOption => Boolean(x))
+    : [];
   return {
     id: u.id,
     email: u.email,
@@ -72,6 +106,12 @@ function authUserFromApiPayload(raw: unknown): AuthUser | null {
       !isAdmin &&
       (u.forcePasswordChange === true || u.force_password_change === true),
     isAdmin,
+    activeLoginLocationId:
+      typeof u.activeLoginLocationId === 'string' ? u.activeLoginLocationId : null,
+    activeLoginLocation: loginLocationFromApi(u.activeLoginLocation),
+    needsLocationSelection: !isAdmin && u.needsLocationSelection === true,
+    availableLocations,
+    headOfficeCentralBypass: !isAdmin && u.headOfficeCentralBypass === true,
   };
 }
 
@@ -82,11 +122,12 @@ function normalizeStoredAuthUser(raw: unknown): AuthUser | null {
   if (!parsed?.id || !parsed?.email || typeof parsed.employeeId !== 'string') return null;
   const isAdmin =
     parsed.isAdmin === true ||
-    (parsed.roles ?? []).some((r) => r?.tier === 'ADMIN');
+    (parsed.roles ?? []).some((r) => r.tier === 'ADMIN');
   return {
     ...parsed,
     isAdmin,
     forcePasswordChange: isAdmin ? false : parsed.forcePasswordChange === true,
+    needsLocationSelection: isAdmin ? false : parsed.needsLocationSelection === true,
   };
 }
 
@@ -103,6 +144,8 @@ interface AuthContextType {
   logout: () => Promise<void>;
   /** Re-fetch /api/auth/me into context (e.g. after password change). */
   refreshUser: () => Promise<void>;
+  /** Set or switch Active Login Location for this session. */
+  setActiveLoginLocation: (locationId: string) => Promise<{ ok: boolean; error?: string; message?: string }>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -213,7 +256,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser));
       setUser(authUser);
       setIsAuthenticated(true);
-      return { ok: true, forcePasswordChange: authUser.forcePasswordChange === true };
+      return {
+        ok: true,
+        forcePasswordChange: authUser.forcePasswordChange === true,
+        needsLocationSelection: authUser.needsLocationSelection === true,
+      };
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Network or server error';
       return { ok: false, error: msg };
@@ -241,6 +288,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const setActiveLoginLocation = async (locationId: string) => {
+    try {
+      const res = await fetch('/api/auth/active-location', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ locationId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: typeof data?.error === 'string' ? data.error : 'Failed to set Active Login Location',
+        };
+      }
+      const authUser = authUserFromApiPayload(data?.user);
+      if (authUser) {
+        setUser(authUser);
+        setIsAuthenticated(true);
+        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser));
+      } else {
+        await refreshUser();
+      }
+      return {
+        ok: true,
+        message: typeof data?.message === 'string' ? data.message : undefined,
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : 'Network error',
+      };
+    }
+  };
+
   const logout = async () => {
     try {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
@@ -259,7 +341,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user]);
 
   return (
-    <AuthContext.Provider value={{ isAuthenticated, isLoading, user, can, login, logout, refreshUser }}>
+    <AuthContext.Provider
+      value={{ isAuthenticated, isLoading, user, can, login, logout, refreshUser, setActiveLoginLocation }}
+    >
       {children}
     </AuthContext.Provider>
   );

@@ -36,6 +36,14 @@ export default function Login() {
         window.location.href = '/change-password';
         return;
       }
+      if (result.needsLocationSelection) {
+        toast({
+          title: 'Select Active Login Location',
+          description: 'Choose the location for this session to continue.',
+        });
+        window.location.href = '/select-location';
+        return;
+      }
       toast({
         title: 'Welcome back!',
         description: 'You have successfully signed in.',

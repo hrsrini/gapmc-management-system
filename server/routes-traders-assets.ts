@@ -377,9 +377,10 @@ function yardInScope(req: Request, yardId: string): boolean {
   return !scopedIds || scopedIds.length === 0 || scopedIds.includes(yardId);
 }
 
-/** ADMIN / check-post operators may access trader-licence rows across yards. */
+/** ADMIN / HO Active Login / check-post operators may access trader-licence rows across yards. */
 function licenceYardAccessible(req: Request, yardId: string): boolean {
   if (req.user?.roles.some((r) => r.tier === "ADMIN")) return true;
+  if ((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) return true;
   if ((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass) return true;
   return yardInScope(req, yardId);
 }
@@ -390,6 +391,7 @@ async function licenceRowAccessible(
   lic: { id: string; yardId: string },
 ): Promise<boolean> {
   if (req.user?.roles.some((r) => r.tier === "ADMIN")) return true;
+  if ((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) return true;
   if ((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass) return true;
   return licenceAccessibleViaMappings(req, lic.id, lic.yardId);
 }
@@ -509,8 +511,12 @@ export function registerTradersAssetsRoutes(app: Express) {
       const yardId = req.query.yardId as string | undefined;
       const statusQ = String(req.query.status ?? "").trim();
       const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
+      const headOfficeBypass = Boolean(
+        (req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass,
+      );
       const conditions = [];
-      if (scopedIds && scopedIds.length > 0) {
+      // HO Active Login: org-wide entities (Checkpost remains yard-scoped — no entity bypass).
+      if (!headOfficeBypass && scopedIds && scopedIds.length > 0) {
         const mappedIds = await entityIdsWithActiveMappingInYards(scopedIds);
         if (mappedIds.length > 0) {
           conditions.push(or(inArray(entities.id, mappedIds), inArray(entities.yardId, scopedIds)));
@@ -2434,11 +2440,14 @@ export function registerTradersAssetsRoutes(app: Express) {
       const checkPostBypass = Boolean(
         (req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass,
       );
+      const headOfficeBypass = Boolean(
+        (req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass,
+      );
       const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       const conditions = [];
-      // Admin allYards=1 or check-post operators: list licences org-wide.
+      // Admin allYards=1, HO Active Login, or check-post operators: list licences org-wide.
       // Scoped yard users: home yard OR any Active secondary mapped location.
-      if (!(allYards && isAdmin) && !checkPostBypass && scopedIds && scopedIds.length > 0) {
+      if (!(allYards && isAdmin) && !checkPostBypass && !headOfficeBypass && scopedIds && scopedIds.length > 0) {
         const mappedIds = await traderLicenceIdsWithActiveMappingInYards(scopedIds);
         if (mappedIds.length > 0) {
           conditions.push(or(inArray(traderLicences.id, mappedIds), inArray(traderLicences.yardId, scopedIds)));
@@ -2448,7 +2457,14 @@ export function registerTradersAssetsRoutes(app: Express) {
       }
       if (yardId) {
         // When the user is yard-scoped, only honour yardId filters for yards they can access.
-        if (scopedIds && scopedIds.length > 0 && !scopedIds.includes(yardId) && !(allYards && isAdmin) && !checkPostBypass) {
+        if (
+          scopedIds &&
+          scopedIds.length > 0 &&
+          !scopedIds.includes(yardId) &&
+          !(allYards && isAdmin) &&
+          !checkPostBypass &&
+          !headOfficeBypass
+        ) {
           conditions.push(sql`false`);
         } else {
           const mappedToYard = await traderLicenceIdsWithActiveMappingInYards([yardId]);
@@ -2577,6 +2593,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       if (!row) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       const adminOrBypass =
         Boolean(req.user?.roles.some((r) => r.tier === "ADMIN")) ||
+        Boolean((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) ||
         Boolean((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass);
       if (!adminOrBypass && !(await licenceAccessibleViaMappings(req, row.id, row.yardId))) {
         return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
@@ -2623,6 +2640,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       if (!existing) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       const adminOrBypass =
         Boolean(req.user?.roles.some((r) => r.tier === "ADMIN")) ||
+        Boolean((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) ||
         Boolean((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass);
       if (!adminOrBypass && !(await licenceAccessibleViaMappings(req, existing.id, existing.yardId))) {
         return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
@@ -2680,6 +2698,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       if (!existing) return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");
       const adminOrBypass =
         Boolean(req.user?.roles.some((r) => r.tier === "ADMIN")) ||
+        Boolean((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) ||
         Boolean((req as Request & { checkPostLicenceBypass?: boolean }).checkPostLicenceBypass);
       if (!adminOrBypass && !(await licenceAccessibleViaMappings(req, existing.id, existing.yardId))) {
         return sendApiError(res, 404, "LICENCE_NOT_FOUND", "Licence not found");

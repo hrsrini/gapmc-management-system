@@ -232,6 +232,7 @@ export function registerMarketTransactionWizardRoutes(app: Express) {
         paymentDetail,
         paidAmount,
         createdBy,
+        req,
       });
       writeAuditLog(req, {
         module: "M-04",
@@ -303,6 +304,7 @@ export function registerMarketTransactionWizardRoutes(app: Express) {
         paymentDetail,
         paidAmount,
         createdBy,
+        req,
       });
       writeAuditLog(req, {
         module: "M-04",

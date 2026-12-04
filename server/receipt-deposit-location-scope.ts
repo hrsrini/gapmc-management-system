@@ -42,6 +42,11 @@ export async function userHasHeadOfficeScope(assignedYardIds: string[]): Promise
 
 export async function isHeadOfficeScopedRequest(req: Request): Promise<boolean> {
   if (req._headOfficeScoped !== undefined) return req._headOfficeScoped;
+  // Prefer Active Login HO flag over legacy “any HO in yardIds”.
+  if (req.headOfficeCentralBypass === true) {
+    req._headOfficeScoped = true;
+    return true;
+  }
   const assigned = req.scopedLocationIds ?? [];
   req._headOfficeScoped = await userHasHeadOfficeScope(assigned);
   return req._headOfficeScoped;

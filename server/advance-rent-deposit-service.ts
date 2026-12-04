@@ -78,6 +78,8 @@ export type CollectAdvanceRentDepositInput = {
   receivedBy?: string | null;
   remarks?: string | null;
   createdBy: string;
+  /** Active Login / HO collection dimensions. */
+  req?: import("express").Request | null;
 };
 
 export async function collectAdvanceRentDeposit(input: CollectAdvanceRentDepositInput) {
@@ -114,6 +116,7 @@ export async function collectAdvanceRentDeposit(input: CollectAdvanceRentDeposit
   const ts = nowIso();
 
   const receipt = await createIomsReceipt({
+    req: input.req ?? null,
     yardId: input.yardId,
     revenueHead: "Rent",
     payerName: String(lic.firmName ?? "Trader").trim() || "Trader",

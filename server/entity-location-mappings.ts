@@ -21,16 +21,20 @@ export type MappedYardDto = {
 };
 
 export function yardInScope(req: Request, yardId: string): boolean {
+  if ((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) return true;
   const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
   return !scopedIds || scopedIds.length === 0 || scopedIds.includes(yardId);
 }
 
 export function allYardsInScope(req: Request, yardIds: string[]): boolean {
+  if ((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) return true;
   return yardIds.every((y) => yardInScope(req, y));
 }
 
 /** Entity is visible if home yard OR any Active mapping is in scope. */
 export async function entityAccessibleInScope(req: Request, entityId: string, homeYardId: string): Promise<boolean> {
+  if ((req as Request & { headOfficeCentralBypass?: boolean }).headOfficeCentralBypass) return true;
+  if (req.user?.roles?.some((r) => r.tier === "ADMIN")) return true;
   if (yardInScope(req, homeYardId)) return true;
   const scopedIds = (req as Request & { scopedLocationIds?: string[] }).scopedLocationIds;
   if (!scopedIds || scopedIds.length === 0) return true;

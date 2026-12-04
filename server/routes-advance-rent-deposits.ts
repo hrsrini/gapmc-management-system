@@ -85,6 +85,7 @@ export function registerAdvanceRentDepositRoutes(app: Express) {
         return sendApiError(res, 403, "YARD_ACCESS_DENIED", "You do not have access to this yard");
       }
       const created = await collectAdvanceRentDeposit({
+        req,
         yardId,
         traderLicenceId: String(body.traderLicenceId ?? "").trim(),
         assetId: String(body.assetId ?? "").trim(),

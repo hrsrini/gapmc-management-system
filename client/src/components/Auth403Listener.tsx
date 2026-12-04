@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useLocation } from "wouter";
 import { toast } from "@/hooks/use-toast";
-import { AUTH_403_EVENT } from "@/lib/queryClient";
+import { AUTH_403_EVENT, AUTH_LOCATION_REQUIRED_EVENT } from "@/lib/queryClient";
 
 export function Auth403Listener() {
   const [, setLocation] = useLocation();
@@ -14,8 +14,19 @@ export function Auth403Listener() {
       });
       setLocation("/access-denied");
     };
+    const onLocationRequired = () => {
+      toast({
+        title: "Select Active Login Location",
+        description: "Choose a location for this session to continue.",
+      });
+      setLocation("/select-location");
+    };
     window.addEventListener(AUTH_403_EVENT, on403);
-    return () => window.removeEventListener(AUTH_403_EVENT, on403);
+    window.addEventListener(AUTH_LOCATION_REQUIRED_EVENT, onLocationRequired);
+    return () => {
+      window.removeEventListener(AUTH_403_EVENT, on403);
+      window.removeEventListener(AUTH_LOCATION_REQUIRED_EVENT, onLocationRequired);
+    };
   }, [setLocation]);
   return null;
 }
