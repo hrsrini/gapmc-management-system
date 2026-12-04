@@ -25,6 +25,9 @@ export type M02SecdepConsolidatedLine = {
 
 export type M02SecdepConsolidatedBreakdown = {
   kind: typeof M02_SECDEP_CONSOLIDATED_KIND;
+  /** Premises agreement id when collection is tied to New Premises Allocation. */
+  premisesAgreementId?: string | null;
+  agreementNo?: string | null;
   lines: M02SecdepConsolidatedLine[];
 };
 

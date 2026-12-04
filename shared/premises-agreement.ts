@@ -12,6 +12,7 @@ export const AGREEMENT_RENEWAL_STATUSES = [
   "Expired",
   "PenaltyApplicable",
   "RentRevisionPending",
+  "Rejected",
 ] as const;
 export type AgreementRenewalStatus = (typeof AGREEMENT_RENEWAL_STATUSES)[number];
 
@@ -25,12 +26,13 @@ export const AGREEMENT_RENEWAL_STATUS_LABELS: Record<AgreementRenewalStatus, str
   Expired: "Expired",
   PenaltyApplicable: "Penalty Applicable",
   RentRevisionPending: "Rent Revision Pending",
+  Rejected: "Rejected",
 };
 
 export const AGREEMENT_APPROVAL_STATUSES = ["Draft", "Verified", "Approved", "Rejected"] as const;
 export type AgreementApprovalStatus = (typeof AGREEMENT_APPROVAL_STATUSES)[number];
 
-export const LINE_TENANCY_STATUSES = ["Pending", "Active", "Vacating", "Vacated"] as const;
+export const LINE_TENANCY_STATUSES = ["Pending", "Active", "Vacating", "Vacated", "Rejected"] as const;
 export type LineTenancyStatus = (typeof LINE_TENANCY_STATUSES)[number];
 
 export const PENALTY_METHODS = [
@@ -105,6 +107,10 @@ export function deriveComputedRenewalStatus(args: {
   storedStatus?: string | null;
   approvalStatus?: string | null;
 }): AgreementRenewalStatus {
+  const approval = String(args.approvalStatus ?? "").trim();
+  if (approval === "Rejected" || String(args.storedStatus ?? "").trim() === "Rejected") {
+    return "Rejected";
+  }
   const stored = String(args.storedStatus ?? "").trim();
   // Workflow statuses that must not be overwritten by date derivation.
   if (
@@ -117,7 +123,8 @@ export function deriveComputedRenewalStatus(args: {
   ) {
     return stored as AgreementRenewalStatus;
   }
-  if (String(args.approvalStatus ?? "") !== "Approved") {
+  // Draft / Verified agreements are not yet in the renewal lifecycle; show Active only as placeholder.
+  if (approval !== "Approved") {
     return "Active";
   }
   const daysLeft = daysBetweenYmd(args.asOfYmd, args.agreementTo);

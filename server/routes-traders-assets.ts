@@ -1490,6 +1490,7 @@ export function registerTradersAssetsRoutes(app: Express) {
         invoiceTotalAmount: Number(inv.totalAmount ?? 0),
       });
       const created = await createIomsReceipt({
+        req,
         yardId: inv.yardId,
         revenueHead,
         payerName: payer.payerName,
@@ -1606,6 +1607,7 @@ export function registerTradersAssetsRoutes(app: Express) {
           invoiceTotalAmount: Number(inv.totalAmount ?? 0),
         });
         const created = await createIomsReceipt({
+          req,
           yardId: inv.yardId,
           revenueHead,
           payerName: payer.payerName,
@@ -1669,6 +1671,7 @@ export function registerTradersAssetsRoutes(app: Express) {
             payerGstin: null,
           } as const);
         const created = await createIomsReceipt({
+          req,
           yardId: pt.yardId,
           revenueHead: "MarketFee",
           payerName: mktPayer.payerName,
@@ -1816,6 +1819,7 @@ export function registerTradersAssetsRoutes(app: Express) {
       }
 
       const created = await createIomsReceipt({
+        req,
         yardId: pt.yardId,
         revenueHead: "MarketFee",
         payerName: mktPayer.payerName,
@@ -2328,6 +2332,7 @@ export function registerTradersAssetsRoutes(app: Express) {
               }
               // Auto-create IOMS receipt on settlement when not provided.
               const created = await createIomsReceipt({
+                req,
                 yardId: existing.yardId,
                 revenueHead: "Rent",
                 payerName: ent.name,
@@ -3532,6 +3537,7 @@ export function registerTradersAssetsRoutes(app: Express) {
               const createdBy = req.user?.id ?? "system";
               const exempt = await tenantLicenceIsGstExempt(row.id);
               const created = await createIomsReceipt({
+                req,
                 yardId: String(row.yardId),
                 revenueHead: "LicenceFee",
                 payerName: row.firmName,

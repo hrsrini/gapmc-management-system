@@ -29,13 +29,17 @@ const R = 10150;
 const period = "2026-10";
 // Interest = CEIL(R × 15 × N / 1200); totals = R + interest (taxable rent only in this vector).
 const cases: Array<[string, number, number, number]> = [
-  ["2026-11-10", 0, 0, 10150], // on due date — no interest
+  ["2026-11-10", 0, 0, 10150], // due date — no interest (grace through 10th)
   ["2026-11-15", 0.5, 64, 10214], // 63.4375 → 64
   ["2026-11-20", 1, 127, 10277], // 126.875 → 127
-  ["2026-12-08", 1.5, 191, 10341], // 190.3125 → 191
+  // 10th-day grace applies every month: Dec 1–10 add 0 for December (only Nov full month).
+  ["2026-12-08", 1, 127, 10277], // was wrongly 1.5 before grace-every-month fix
+  ["2026-12-10", 1, 127, 10277],
+  ["2026-12-11", 1.5, 191, 10341], // 190.3125 → 191
   ["2026-12-25", 2, 254, 10404], // 253.75 → 254
   ["2027-10-31", 12, 1523, 11673], // 1522.5 → 1523
-  ["2027-11-01", 12.5, 1586, 11736], // 1585.9375 → 1586
+  ["2027-11-01", 12, 1523, 11673], // Nov 1 ≤ 10 → no Nov slab (was 12.5)
+  ["2027-11-11", 12.5, 1586, 11736], // 1585.9375 → 1586
 ];
 
 for (const [asOf, n, interest, total] of cases) {

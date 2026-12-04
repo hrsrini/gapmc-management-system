@@ -38,6 +38,7 @@ const columns: ReportTableColumn[] = [
   { key: "receiptDisp", header: "Original receipt" },
   { key: "refundDisp", header: "Refund" },
   { key: "statusBadge", header: "Status", sortField: "status" },
+  { key: "_action", header: "Action" },
 ];
 
 export default function PremisesSecurityDepositRegister() {
@@ -57,21 +58,37 @@ export default function PremisesSecurityDepositRegister() {
   });
 
   const rows = useMemo(() => {
-    return (data?.rows ?? []).map((r) => ({
-      ...r,
-      yardName: getYardName(r.yardId),
-      amountDisp: formatInr(r.amount),
-      receiptDisp: r.depositReceiptNo
-        ? `${r.depositReceiptNo}${r.depositReceiptDate ? ` · ${r.depositReceiptDate}` : ""}`
-        : "—",
-      refundDisp: r.refundReceiptNo ?? (r.status === "Reserved" ? "Pending approval" : "—"),
-      statusBadge: <Badge variant={r.status === "Refunded" ? "secondary" : "default"}>{r.status}</Badge>,
-      _receiptLink: r.depositReceiptId ? (
-        <Link href={`/receipts/ioms/${r.depositReceiptId}`} className="text-primary underline text-xs">
-          Open
-        </Link>
-      ) : null,
-    }));
+    return (data?.rows ?? []).map((r) => {
+      const canCollect = r.status === "Held" && !r.depositReceiptId;
+      const collectQs =
+        r.payerType === "Entity"
+          ? `entityId=${encodeURIComponent(r.payerRefId)}`
+          : `traderLicenceId=${encodeURIComponent(r.payerRefId)}`;
+      return {
+        ...r,
+        yardName: getYardName(r.yardId),
+        amountDisp: formatInr(r.amount),
+        receiptDisp: r.depositReceiptNo
+          ? `${r.depositReceiptNo}${r.depositReceiptDate ? ` · ${r.depositReceiptDate}` : ""}`
+          : "—",
+        refundDisp: r.refundReceiptNo ?? (r.status === "Reserved" ? "Pending approval" : "—"),
+        statusBadge: <Badge variant={r.status === "Refunded" ? "secondary" : "default"}>{r.status}</Badge>,
+        _action: r.depositReceiptId ? (
+          <Link href={`/receipts/ioms/${r.depositReceiptId}`} className="text-primary underline text-xs">
+            Open receipt
+          </Link>
+        ) : canCollect ? (
+          <Link
+            href={`/assets/security-deposits/collect?${collectQs}&returnTo=${encodeURIComponent("/assets/security-deposits")}`}
+            className="text-primary underline text-xs"
+          >
+            Collect
+          </Link>
+        ) : (
+          "—"
+        ),
+      };
+    });
   }, [data?.rows, getYardName]);
 
   const summary = data?.summary;

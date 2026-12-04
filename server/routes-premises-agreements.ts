@@ -15,6 +15,7 @@ import {
   createFinalDemandNotice,
   createRenewalNotice,
   createRevisionBatch,
+  findPremisesAgreementByLegacyAllotmentId,
   getAgreementDetail,
   getAgreementHistory,
   getRevisionBatch,
@@ -80,6 +81,25 @@ export function registerPremisesAgreementRoutes(app: Express) {
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to list agreements");
+    }
+  });
+
+  /** Map legacy asset/entity allotment id → New Premises Allocation agreement (for Edit redirects). */
+  app.get("/api/ioms/premises-agreements/by-legacy-allotment/:allotmentId", async (req, res) => {
+    try {
+      const allotmentId = routeParam(req, "allotmentId");
+      const hit = await findPremisesAgreementByLegacyAllotmentId(allotmentId);
+      if (!hit) {
+        return sendApiError(res, 404, "PREMISES_AGREEMENT_NOT_FOUND", "No premises agreement linked to this allotment");
+      }
+      const detail = await getAgreementDetail(hit.agreementId);
+      if (detail?.yardId && !yardInScope(req, String(detail.yardId))) {
+        return sendApiError(res, 403, "M02_YARD_ACCESS_DENIED", "You do not have access to this yard");
+      }
+      return res.json(hit);
+    } catch (e) {
+      console.error(e);
+      return sendApiError(res, 500, "INTERNAL_ERROR", "Failed to resolve premises agreement");
     }
   });
 

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,6 +29,7 @@ import {
   AssetAllotmentManageDialog,
   type ManagedAssetAllotment,
 } from "@/components/assets/AssetAllotmentManageDialog";
+import { hrefForLegacyAllotmentPremisesAgreement } from "@/lib/premises-agreement-nav";
 import { AlertCircle, Download, FileSpreadsheet, KeyRound, Pencil, RefreshCcw, Search } from "lucide-react";
 
 type PremisesAllotmentRow = {
@@ -97,6 +99,7 @@ export default function AssetAllotments() {
   const { toast } = useToast();
   const { can } = useAuth();
   const canUpdate = can("M-02", "Update");
+  const [, setLocation] = useLocation();
   const { data: yardsRaw = [] } = useScopedActiveYards();
   const yards = useMemo(() => filterYardTypeLocations(yardsRaw), [yardsRaw]);
 
@@ -155,14 +158,22 @@ export default function AssetAllotments() {
         _tenancy: (
           <Badge variant={r.tenancy === "Active" ? "default" : "secondary"}>{r.tenancy || "—"}</Badge>
         ),
-        _actions:
-          canUpdate && r.source === "trader" ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 px-2"
-              onClick={() =>
+        _actions: canUpdate ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 px-2"
+            onClick={() => {
+              void (async () => {
+                const href = await hrefForLegacyAllotmentPremisesAgreement(r.id, {
+                  approvalStatus: r.approval,
+                });
+                if (href) {
+                  setLocation(href);
+                  return;
+                }
+                if (r.source !== "trader") return;
                 setManageRow({
                   id: r.id,
                   assetId: r.assetPk,
@@ -178,16 +189,17 @@ export default function AssetAllotments() {
                   premisesRefNo: r.premisesRefNo,
                   rentRevisionMode: r.rentRevisionMode,
                   agreementDocFile: r.agreementDocFile,
-                })
-              }
-            >
-              <Pencil className="h-4 w-4" />
-              <span className="sr-only">Manage</span>
-            </Button>
-          ) : null,
+                });
+              })();
+            }}
+          >
+            <Pencil className="h-4 w-4" />
+            <span className="sr-only">Manage</span>
+          </Button>
+        ) : null,
       };
     });
-  }, [data?.rows, canUpdate]);
+  }, [data?.rows, canUpdate, setLocation]);
 
   const applyFilters = () => {
     setApplied({

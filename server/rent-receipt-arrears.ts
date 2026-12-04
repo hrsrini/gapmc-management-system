@@ -87,6 +87,6 @@ export async function getM03RentReceiptArrearsDisclosure(
     asOfIso,
     principalInr: principal,
     ratePercentPerAnnum: rate,
-    note: `Arrears interest (${rate}% p.a. simple, monthly 50%/100% slabs; rounded once — after prior cheque/DD dishonour): indicative only — not included in receipt total; post per finance.`,
+    note: `Arrears interest (${rate}% p.a. simple; grace through 10th every month, then 50%/100% slabs; rounded once — after prior cheque/DD dishonour): indicative only — not included in receipt total; post per finance.`,
   };
 }

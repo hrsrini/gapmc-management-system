@@ -828,6 +828,7 @@ export function registerReceiptsIomsRoutes(app: Express) {
         unifiedEntityId = t;
       }
       const result = await createIomsReceipt({
+        req,
         yardId,
         revenueHead,
         payerName: body.payerName as string | undefined,

@@ -45,7 +45,7 @@ export function isPremisesVacantForAllotment(status: string | null | undefined):
 }
 
 /** Tenancy row status (distinct from DO/DV/DA approval_status). */
-export const ENTITY_TENANCY_STATUS = ["Pending", "Active", "Vacating", "Vacated"] as const;
+export const ENTITY_TENANCY_STATUS = ["Pending", "Active", "Vacating", "Vacated", "Rejected"] as const;
 export type EntityTenancyStatus = (typeof ENTITY_TENANCY_STATUS)[number];
 
 export function normalizeAgreementType(v: unknown): AgreementType | null {

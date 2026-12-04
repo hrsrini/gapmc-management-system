@@ -53,6 +53,7 @@ import {
   allocationTenancyBadge,
   formatAllocationMoney,
 } from "@/lib/premises-allocation-table";
+import { hrefForLegacyAllotmentPremisesAgreement } from "@/lib/premises-agreement-nav";
 import {
   TenancyVacateConfirmDialog,
   tenancyStatusChangeNeedsConfirm,
@@ -460,14 +461,31 @@ export default function EntityDetail() {
         _approval: allocationApprovalBadge(appr),
         _tenancy: allocationTenancyBadge(a.status),
         _actions: (
-          <Button type="button" variant="ghost" size="sm" className="h-8 px-2" onClick={() => setManageRow(a)}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 px-2"
+            onClick={() => {
+              void (async () => {
+                const href = await hrefForLegacyAllotmentPremisesAgreement(a.id, {
+                  approvalStatus: a.approvalStatus,
+                });
+                if (href) {
+                  setLocation(href);
+                  return;
+                }
+                setManageRow(a);
+              })();
+            }}
+          >
             <Pencil className="h-4 w-4" />
             <span className="sr-only">Manage</span>
           </Button>
         ),
       };
     });
-  }, [allotments, assetDisplayById]);
+  }, [allotments, assetDisplayById, setLocation]);
 
   if (isError) {
     return (
@@ -497,16 +515,27 @@ export default function EntityDetail() {
       ) : (
         <>
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2">
                 <KeyRound className="h-5 w-5" />
                 {entity.name}
               </CardTitle>
-              <Button variant="ghost" size="sm" asChild>
-                <Link href="/traders/entities">
-                  <ArrowLeft className="h-4 w-4 mr-1" /> Back
-                </Link>
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                {canCreate ? (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link
+                      href={`/assets/security-deposits/collect?entityId=${encodeURIComponent(entity.id)}&returnTo=${encodeURIComponent(`/traders/entities/${entity.id}`)}`}
+                    >
+                      Collect security deposit
+                    </Link>
+                  </Button>
+                ) : null}
+                <Button variant="ghost" size="sm" asChild>
+                  <Link href="/traders/entities">
+                    <ArrowLeft className="h-4 w-4 mr-1" /> Back
+                  </Link>
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">

@@ -5,17 +5,26 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { Request } from "express";
 import {
+  agreementPremisesLines,
   assetAllotments,
   assets,
+  entities,
   entityAllotments,
   iomsReceipts,
+  premisesAgreements,
   premisesSdLedgerEntries,
   premisesSecurityDeposits,
   sdRefundProposalDeposits,
   sdRefundProposalDeductions,
   sdRefundProposals,
   sdRefundProposalSequence,
+  traderLicences,
 } from "@shared/db-schema";
+import {
+  parseUnifiedEntityId,
+  unifiedEntityIdFromTrackA,
+  unifiedEntityIdFromTrackB,
+} from "@shared/unified-entity-id";
 import { initialDepositStatusForPaymentMode } from "@shared/receipt-deposit";
 import { roundedMoney2 } from "@shared/premises-allocation";
 import {
@@ -39,6 +48,17 @@ import { SecurityDepositReceiptError } from "./allotment-security-deposit-receip
 const nowIso = () => new Date().toISOString();
 const todayYmd = () => nowIso().slice(0, 10);
 
+function resolveSdUnifiedEntityId(opts: {
+  payerType: string;
+  payerRefId: string;
+  unifiedEntityId?: string | null;
+}): string {
+  const existing = String(opts.unifiedEntityId ?? "").trim();
+  if (existing && parseUnifiedEntityId(existing)) return existing;
+  if (opts.payerType === "Entity") return unifiedEntityIdFromTrackB(opts.payerRefId);
+  return unifiedEntityIdFromTrackA(opts.payerRefId);
+}
+
 export async function ensurePremisesDepositRow(opts: {
   yardId: string;
   assetId: string;
@@ -59,6 +79,18 @@ export async function ensurePremisesDepositRow(opts: {
 }): Promise<string> {
   const amount = roundedMoney2(opts.amount);
   if (amount <= 0) throw new SecurityDepositReceiptError("SEC_DEP_AMOUNT", "Deposit amount must be greater than zero.");
+  const unifiedEntityId = resolveSdUnifiedEntityId(opts);
+
+  const patchExisting = {
+    amount,
+    unifiedEntityId,
+    premisesAgreementId: opts.premisesAgreementId ?? undefined,
+    agreementLineId: opts.agreementLineId ?? undefined,
+    depositReceiptId: opts.depositReceiptId ?? undefined,
+    depositReceiptNo: opts.depositReceiptNo ?? undefined,
+    depositReceiptDate: opts.depositReceiptDate ?? undefined,
+    updatedAt: nowIso(),
+  };
 
   if (opts.assetAllotmentId) {
     const [ex] = await db
@@ -69,13 +101,7 @@ export async function ensurePremisesDepositRow(opts: {
     if (ex) {
       await db
         .update(premisesSecurityDeposits)
-        .set({
-          amount,
-          depositReceiptId: opts.depositReceiptId ?? undefined,
-          depositReceiptNo: opts.depositReceiptNo ?? undefined,
-          depositReceiptDate: opts.depositReceiptDate ?? undefined,
-          updatedAt: nowIso(),
-        })
+        .set(patchExisting)
         .where(eq(premisesSecurityDeposits.id, ex.id));
       return ex.id;
     }
@@ -89,12 +115,24 @@ export async function ensurePremisesDepositRow(opts: {
     if (ex) {
       await db
         .update(premisesSecurityDeposits)
+        .set(patchExisting)
+        .where(eq(premisesSecurityDeposits.id, ex.id));
+      return ex.id;
+    }
+  }
+  if (opts.agreementLineId) {
+    const [ex] = await db
+      .select({ id: premisesSecurityDeposits.id })
+      .from(premisesSecurityDeposits)
+      .where(eq(premisesSecurityDeposits.agreementLineId, opts.agreementLineId))
+      .limit(1);
+    if (ex) {
+      await db
+        .update(premisesSecurityDeposits)
         .set({
-          amount,
-          depositReceiptId: opts.depositReceiptId ?? undefined,
-          depositReceiptNo: opts.depositReceiptNo ?? undefined,
-          depositReceiptDate: opts.depositReceiptDate ?? undefined,
-          updatedAt: nowIso(),
+          ...patchExisting,
+          assetAllotmentId: opts.assetAllotmentId ?? undefined,
+          entityAllotmentId: opts.entityAllotmentId ?? undefined,
         })
         .where(eq(premisesSecurityDeposits.id, ex.id));
       return ex.id;
@@ -111,13 +149,13 @@ export async function ensurePremisesDepositRow(opts: {
     payerType: opts.payerType,
     payerRefId: opts.payerRefId,
     payerName: opts.payerName ?? null,
-    unifiedEntityId: opts.unifiedEntityId ?? null,
+    unifiedEntityId,
     assetAllotmentId: opts.assetAllotmentId ?? null,
     entityAllotmentId: opts.entityAllotmentId ?? null,
     premisesAgreementId: opts.premisesAgreementId ?? null,
     agreementLineId: opts.agreementLineId ?? null,
     amount,
-    status: opts.depositReceiptId ? "Held" : "Held",
+    status: "Held",
     depositReceiptId: opts.depositReceiptId ?? null,
     depositReceiptNo: opts.depositReceiptNo ?? null,
     depositReceiptDate: opts.depositReceiptDate ?? null,
@@ -131,7 +169,7 @@ export async function ensurePremisesDepositRow(opts: {
       yardId: opts.yardId,
       payerType: opts.payerType,
       payerRefId: opts.payerRefId,
-      unifiedEntityId: opts.unifiedEntityId ?? null,
+      unifiedEntityId,
       entryDate: opts.depositReceiptDate ?? todayYmd(),
       premisesLabel: opts.premisesLabel ?? null,
       assetId: opts.assetId,
@@ -227,17 +265,192 @@ export async function listDepositsForPayer(opts: {
   payerType: string;
   payerRefId: string;
   status?: string;
+  premisesAgreementId?: string;
 }) {
   const conds = [
     eq(premisesSecurityDeposits.payerType, opts.payerType),
     eq(premisesSecurityDeposits.payerRefId, opts.payerRefId),
   ];
   if (opts.status) conds.push(eq(premisesSecurityDeposits.status, opts.status));
+  if (opts.premisesAgreementId) {
+    conds.push(eq(premisesSecurityDeposits.premisesAgreementId, opts.premisesAgreementId));
+  }
   return db
     .select()
     .from(premisesSecurityDeposits)
     .where(and(...conds))
     .orderBy(desc(premisesSecurityDeposits.createdAt));
+}
+
+/** Ensure Held deposit rows exist for every premises line under a New Premises Allocation agreement. */
+export async function syncDepositsForPremisesAgreement(agreementId: string): Promise<number> {
+  const [agr] = await db.select().from(premisesAgreements).where(eq(premisesAgreements.id, agreementId)).limit(1);
+  if (!agr) return 0;
+  const lines = await db
+    .select()
+    .from(agreementPremisesLines)
+    .where(eq(agreementPremisesLines.agreementId, agreementId));
+  if (lines.length === 0) return 0;
+
+  const assetIds = [...new Set(lines.map((l) => l.assetId))];
+  const assetRows =
+    assetIds.length === 0 ? [] : await db.select().from(assets).where(inArray(assets.id, assetIds));
+  const assetById = Object.fromEntries(assetRows.map((a) => [a.id, a]));
+
+  const payerType: "TraderLicence" | "Entity" = agr.track === "TrackB" ? "Entity" : "TraderLicence";
+  const payerRefId = payerType === "Entity" ? String(agr.entityId ?? "") : String(agr.traderLicenceId ?? "");
+  if (!payerRefId) return 0;
+
+  let payerName = agr.allotteeName;
+  let unifiedEntityId: string | null = null;
+  if (payerType === "TraderLicence") {
+    const [tl] = await db.select().from(traderLicences).where(eq(traderLicences.id, payerRefId)).limit(1);
+    payerName = tl?.firmName || tl?.contactName || payerName;
+    unifiedEntityId = unifiedEntityIdFromTrackA(payerRefId);
+  } else {
+    const [ent] = await db.select().from(entities).where(eq(entities.id, payerRefId)).limit(1);
+    payerName = ent?.name || payerName;
+    unifiedEntityId = unifiedEntityIdFromTrackB(payerRefId);
+  }
+
+  let synced = 0;
+  for (const line of lines) {
+    const amount = Number(line.depositShare ?? 0);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    const asset = assetById[line.assetId];
+    await ensurePremisesDepositRow({
+      yardId: agr.yardId,
+      assetId: line.assetId,
+      premisesLabel: asset?.assetId ?? line.assetId,
+      payerType,
+      payerRefId,
+      payerName,
+      unifiedEntityId,
+      assetAllotmentId: line.legacyAssetAllotmentId,
+      entityAllotmentId: line.legacyEntityAllotmentId,
+      premisesAgreementId: agreementId,
+      agreementLineId: line.id,
+      amount,
+    });
+    synced += 1;
+  }
+  return synced;
+}
+
+export function formatSecdepPremisesParticulars(
+  lines: Array<{ premisesLabel: string; amount: number }>,
+): string {
+  if (!lines.length) return "Security deposit";
+  return lines
+    .map((l, i) => {
+      const label = String(l.premisesLabel || "").trim() || `Premises ${i + 1}`;
+      const amt = roundedMoney2(Number(l.amount) || 0);
+      return `Premises ${i + 1} (${label}): ₹${amt.toLocaleString("en-IN")}`;
+    })
+    .join("; ");
+}
+
+export async function listDepositsAndReceiptsForAgreement(agreementId: string): Promise<{
+  deposits: (typeof premisesSecurityDeposits.$inferSelect)[];
+  receipts: Array<{
+    receiptId: string;
+    receiptNo: string;
+    receiptDate: string;
+    amount: number;
+    premisesLabels: string[];
+    premisesLines: Array<{ premisesLabel: string; amount: number }>;
+    particulars: string;
+  }>;
+}> {
+  await syncDepositsForPremisesAgreement(agreementId);
+  const deposits = await db
+    .select()
+    .from(premisesSecurityDeposits)
+    .where(eq(premisesSecurityDeposits.premisesAgreementId, agreementId))
+    .orderBy(desc(premisesSecurityDeposits.createdAt));
+
+  const byReceipt = new Map<
+    string,
+    {
+      receiptId: string;
+      receiptNo: string;
+      receiptDate: string;
+      amount: number;
+      premisesLabels: string[];
+      premisesLines: Array<{ premisesLabel: string; amount: number }>;
+      particulars: string;
+    }
+  >();
+  for (const d of deposits) {
+    const rid = d.depositReceiptId?.trim();
+    if (!rid || !d.depositReceiptNo) continue;
+    const label = String(d.premisesLabel || d.assetId || "").trim();
+    const lineAmt = roundedMoney2(Number(d.amount));
+    const existing = byReceipt.get(rid);
+    if (existing) {
+      existing.amount = roundedMoney2(existing.amount + lineAmt);
+      if (label) {
+        existing.premisesLabels.push(label);
+        existing.premisesLines.push({ premisesLabel: label, amount: lineAmt });
+      }
+      existing.particulars = formatSecdepPremisesParticulars(existing.premisesLines);
+    } else {
+      const premisesLines = label ? [{ premisesLabel: label, amount: lineAmt }] : [];
+      byReceipt.set(rid, {
+        receiptId: rid,
+        receiptNo: d.depositReceiptNo,
+        receiptDate: d.depositReceiptDate || "",
+        amount: lineAmt,
+        premisesLabels: label ? [label] : [],
+        premisesLines,
+        particulars: formatSecdepPremisesParticulars(premisesLines),
+      });
+    }
+  }
+
+  // Also pick up receipts keyed by agreement id (Leave & Licence / historical).
+  const [agr] = await db.select().from(premisesAgreements).where(eq(premisesAgreements.id, agreementId)).limit(1);
+  const legacyIds = deposits
+    .flatMap((d) => [d.assetAllotmentId, d.entityAllotmentId])
+    .filter((x): x is string => Boolean(x));
+  const sourceIds = [agreementId, agr?.agreementNo, ...legacyIds].filter(Boolean).map(String);
+  if (sourceIds.length > 0) {
+    const extra = await db
+      .select()
+      .from(iomsReceipts)
+      .where(and(eq(iomsReceipts.revenueHead, "SecurityDeposit"), inArray(iomsReceipts.sourceRecordId, sourceIds)));
+    for (const r of extra) {
+      if (byReceipt.has(r.id)) continue;
+      let premisesLines: Array<{ premisesLabel: string; amount: number }> = [];
+      try {
+        const raw = r.m03BreakdownJson ? JSON.parse(r.m03BreakdownJson) : null;
+        if (raw?.kind === M02_SECDEP_CONSOLIDATED_KIND && Array.isArray(raw.lines)) {
+          premisesLines = raw.lines
+            .map((row: { premisesLabel?: string; amount?: number }) => ({
+              premisesLabel: String(row.premisesLabel ?? "").trim(),
+              amount: roundedMoney2(Number(row.amount ?? 0)),
+            }))
+            .filter((x: { premisesLabel: string; amount: number }) => x.premisesLabel && x.amount > 0);
+        }
+      } catch {
+        /* ignore */
+      }
+      byReceipt.set(r.id, {
+        receiptId: r.id,
+        receiptNo: r.receiptNo,
+        receiptDate: String(r.createdAt ?? "").slice(0, 10),
+        amount: roundedMoney2(Number(r.totalAmount ?? r.amount ?? 0)),
+        premisesLabels: premisesLines.map((p) => p.premisesLabel),
+        premisesLines,
+        particulars: formatSecdepPremisesParticulars(premisesLines),
+      });
+    }
+  }
+
+  return {
+    deposits,
+    receipts: [...byReceipt.values()].sort((a, b) => String(b.receiptDate).localeCompare(String(a.receiptDate))),
+  };
 }
 
 /** Vacated premises with Held deposits (for refund form). Includes Refunded greyed. */
@@ -348,15 +561,52 @@ export async function generateConsolidatedSecdepReceipt(opts: {
     throw e;
   }
 
+  const agreementIds = [
+    ...new Set(rows.map((r) => String(r.premisesAgreementId ?? "").trim()).filter(Boolean)),
+  ];
+  if (agreementIds.length > 1) {
+    throw new SecurityDepositReceiptError(
+      "SEC_DEP_MIXED_AGREEMENT",
+      "Selected deposits must belong to the same premises agreement.",
+    );
+  }
+  const premisesAgreementId = agreementIds[0] ?? null;
+  let agreementNo: string | null = null;
+  if (premisesAgreementId) {
+    const [agr] = await db
+      .select({ agreementNo: premisesAgreements.agreementNo })
+      .from(premisesAgreements)
+      .where(eq(premisesAgreements.id, premisesAgreementId))
+      .limit(1);
+    agreementNo = agr?.agreementNo ?? null;
+  }
+
   const lines: M02SecdepConsolidatedLine[] = rows.map((r) => ({
     depositId: r.id,
     assetId: r.assetId,
     premisesLabel: r.premisesLabel || r.assetId,
     amount: roundedMoney2(r.amount),
   }));
-  const breakdown = JSON.stringify({ kind: M02_SECDEP_CONSOLIDATED_KIND, lines });
+  const breakdown = JSON.stringify({
+    kind: M02_SECDEP_CONSOLIDATED_KIND,
+    premisesAgreementId,
+    agreementNo,
+    lines,
+  });
 
   const createdBy = opts.req.user?.id ?? "system";
+  const unifiedEntityId = resolveSdUnifiedEntityId({
+    payerType,
+    payerRefId,
+    unifiedEntityId: rows[0]!.unifiedEntityId,
+  });
+  // Heal legacy rows that stored raw licence/entity ids without TA:/TB: prefix.
+  if (String(rows[0]!.unifiedEntityId ?? "").trim() !== unifiedEntityId) {
+    await db
+      .update(premisesSecurityDeposits)
+      .set({ unifiedEntityId, updatedAt: nowIso() })
+      .where(inArray(premisesSecurityDeposits.id, ids));
+  }
   const created = await createIomsReceipt({
     yardId,
     revenueHead: "SecurityDeposit",
@@ -367,10 +617,13 @@ export async function generateConsolidatedSecdepReceipt(opts: {
     cgst: 0,
     sgst: 0,
     sourceModule: "M-02",
-    sourceRecordId: `SECDEP:${ids.join(",")}`,
-    unifiedEntityId: rows[0]!.unifiedEntityId ?? null,
+    // Map receipt to Agreement ID for tracking / Leave & Licence / refunds.
+    sourceRecordId: premisesAgreementId || `SECDEP:${ids.join(",")}`,
+    unifiedEntityId,
     premisesAssetId: rows.length === 1 ? rows[0]!.assetId : null,
-    narration: `Being amount received towards Security Deposit (${rows.length} premises).`,
+    narration: agreementNo
+      ? `Being amount received towards Security Deposit for ${agreementNo} (${rows.length} premises).`
+      : `Being amount received towards Security Deposit (${rows.length} premises).`,
     createdBy,
     ...counterPaymentCreateParams(counterPay),
   });
@@ -400,7 +653,7 @@ export async function generateConsolidatedSecdepReceipt(opts: {
       yardId,
       payerType,
       payerRefId,
-      unifiedEntityId: r.unifiedEntityId,
+      unifiedEntityId,
       entryDate: receiptDate,
       premisesLabel: r.premisesLabel,
       assetId: r.assetId,

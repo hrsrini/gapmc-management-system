@@ -39,10 +39,16 @@ export function inferLeaveLicenceFormat(premises: Array<{ assetType?: string | n
 
 export type LeaveLicenceDepositReceipt = {
   kind: "Original" | "Differential" | "Other";
+  /** IOMS receipt id for PDF download / view (empty when not yet receipted). */
+  receiptId?: string;
   receiptNo: string;
+  /** Payment / receipt date YYYY-MM-DD. */
   receiptDate: string;
   amount: number;
+  /** Summary of amounts paid per premises, e.g. "Premises 1 (PER-T1): ₹10,000; Premises 2 (G2): ₹20,000". */
   particulars: string;
+  /** Optional structured breakdown used when regenerating particulars. */
+  premisesLines?: Array<{ premisesLabel: string; amount: number }>;
 };
 
 export type LeaveLicencePremiseRow = {

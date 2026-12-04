@@ -1,12 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "wouter";
+import { Link, useSearchParams } from "wouter";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useToast } from "@/hooks/use-toast";
 import { formatInr } from "@/lib/formatInr";
 import { PaymentPreferenceForm } from "@/components/payments/PaymentPreferenceForm";
@@ -20,8 +21,10 @@ import { downloadIomsReceiptPdf } from "@/lib/downloadIomsReceiptPdf";
 import { useAuth } from "@/context/AuthContext";
 import { Loader2 } from "lucide-react";
 import { localCalendarYmd } from "@shared/premises-allocation";
+import { LocalSearchSelect } from "@/components/ui/local-search-select";
+import { TraderLicenceSearchSelect } from "@/components/selects/trader-licence-search-select";
 
-type LicenceOpt = { id: string; firmName: string; yardId: string };
+type LicenceOpt = { id: string; firmName: string; licenceNo?: string | null; yardId: string };
 type EntityOpt = { id: string; name: string; yardId: string; entityCode?: string | null };
 type DepositRow = {
   id: string;
@@ -34,14 +37,80 @@ type DepositRow = {
   yardId: string;
 };
 
+function parsePayerFromSearch(searchParams: URLSearchParams): {
+  kind: "TraderLicence" | "Entity";
+  refId: string;
+  locked: boolean;
+  returnTo: string;
+  premisesAgreementId: string;
+} {
+  const trader = searchParams.get("traderLicenceId")?.trim() || "";
+  const entity = searchParams.get("entityId")?.trim() || "";
+  const payerRefId = searchParams.get("payerRefId")?.trim() || "";
+  const payerTypeRaw = (searchParams.get("payerType") || searchParams.get("type") || "").trim();
+  const premisesAgreementId =
+    searchParams.get("premisesAgreementId")?.trim() || searchParams.get("agreementId")?.trim() || "";
+  const returnTo =
+    searchParams.get("returnTo")?.trim() ||
+    (premisesAgreementId ? `/assets/agreements/${premisesAgreementId}` : "/assets/security-deposits");
+
+  if (trader) {
+    return { kind: "TraderLicence", refId: trader, locked: true, returnTo, premisesAgreementId };
+  }
+  if (entity) {
+    return { kind: "Entity", refId: entity, locked: true, returnTo, premisesAgreementId };
+  }
+  if (payerRefId) {
+    const kind: "TraderLicence" | "Entity" =
+      payerTypeRaw === "Entity" || payerTypeRaw === "TrackB" ? "Entity" : "TraderLicence";
+    return { kind, refId: payerRefId, locked: true, returnTo, premisesAgreementId };
+  }
+  if (premisesAgreementId) {
+    return { kind: "TraderLicence", refId: "", locked: true, returnTo, premisesAgreementId };
+  }
+  return { kind: "TraderLicence", refId: "", locked: false, returnTo, premisesAgreementId: "" };
+}
+
 export default function PremisesSecurityDepositCollect() {
   const { toast } = useToast();
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [payerKind, setPayerKind] = useState<"TraderLicence" | "Entity">("TraderLicence");
-  const [payerRefId, setPayerRefId] = useState("");
+  const [searchParams] = useSearchParams();
+  const fromUrl = useMemo(() => parsePayerFromSearch(searchParams), [searchParams]);
+
+  const [payerKind, setPayerKind] = useState<"TraderLicence" | "Entity">(fromUrl.kind);
+  const [payerRefId, setPayerRefId] = useState(fromUrl.refId);
+  const [payerLocked] = useState(fromUrl.locked || Boolean(fromUrl.premisesAgreementId));
+  const [agreementId] = useState(fromUrl.premisesAgreementId);
   const [selected, setSelected] = useState<string[]>([]);
   const [payment, setPayment] = useState<PaymentPreferenceValue>(() => defaultPaymentPreferenceValue());
+
+  useEffect(() => {
+    const next = parsePayerFromSearch(searchParams);
+    if (!next.locked && !next.premisesAgreementId) return;
+    if (next.refId) {
+      setPayerKind(next.kind);
+      setPayerRefId(next.refId);
+    }
+    setSelected([]);
+  }, [searchParams]);
+
+  const { data: agreementDetail } = useQuery<Record<string, unknown>>({
+    queryKey: [`/api/ioms/premises-agreements/${agreementId}`],
+    enabled: Boolean(agreementId) && !payerRefId,
+  });
+
+  useEffect(() => {
+    if (!agreementDetail || payerRefId) return;
+    const track = String(agreementDetail.track ?? "TrackA");
+    if (track === "TrackB" && agreementDetail.entityId) {
+      setPayerKind("Entity");
+      setPayerRefId(String(agreementDetail.entityId));
+    } else if (agreementDetail.traderLicenceId) {
+      setPayerKind("TraderLicence");
+      setPayerRefId(String(agreementDetail.traderLicenceId));
+    }
+  }, [agreementDetail, payerRefId]);
 
   const { data: licences = [] } = useQuery<LicenceOpt[]>({
     queryKey: ["/api/ioms/traders/licences"],
@@ -52,10 +121,11 @@ export default function PremisesSecurityDepositCollect() {
     enabled: payerKind === "Entity",
   });
 
-  const depositsUrl =
-    payerRefId
-      ? `/api/ioms/premises-security-deposits/for-payer?payerType=${encodeURIComponent(payerKind)}&payerRefId=${encodeURIComponent(payerRefId)}`
-      : "";
+  const depositsUrl = payerRefId
+    ? `/api/ioms/premises-security-deposits/for-payer?payerType=${encodeURIComponent(payerKind)}&payerRefId=${encodeURIComponent(payerRefId)}${
+        agreementId ? `&premisesAgreementId=${encodeURIComponent(agreementId)}` : ""
+      }`
+    : "";
   const { data: deposits = [], isLoading } = useQuery<DepositRow[]>({
     queryKey: [depositsUrl],
     enabled: !!payerRefId,
@@ -70,8 +140,39 @@ export default function PremisesSecurityDepositCollect() {
     () => deposits.filter((d) => !d.depositReceiptId && d.status === "Held"),
     [deposits],
   );
+
+  // From allotment detail / Leave & Licence: pre-tick all unreceipted deposits for this agreement.
+  useEffect(() => {
+    if (!agreementId) return;
+    const ids = selectable.map((d) => d.id);
+    if (!ids.length) return;
+    setSelected((prev) => (prev.length ? prev : ids));
+  }, [agreementId, selectable]);
+
   const selectedRows = selectable.filter((d) => selected.includes(d.id));
   const total = selectedRows.reduce((s, d) => s + Number(d.amount), 0);
+
+  const lockedPayerLabel = useMemo(() => {
+    if (!payerRefId) return "";
+    if (payerKind === "TraderLicence") {
+      const l = licences.find((x) => x.id === payerRefId);
+      if (l) return [l.licenceNo, l.firmName].filter(Boolean).join(" — ") || l.firmName;
+      return payerRefId;
+    }
+    const e = entities.find((x) => x.id === payerRefId);
+    if (e) return [e.entityCode, e.name].filter(Boolean).join(" · ") || e.name;
+    return payerRefId;
+  }, [payerKind, payerRefId, licences, entities]);
+
+  const entityOptions = useMemo(
+    () =>
+      entities.map((e) => ({
+        value: e.id,
+        label: e.entityCode ? `${e.entityCode} · ${e.name}` : e.name,
+        keywords: `${e.entityCode ?? ""} ${e.name}`.trim(),
+      })),
+    [entities],
+  );
 
   const mutate = useMutation({
     mutationFn: async () => {
@@ -99,6 +200,17 @@ export default function PremisesSecurityDepositCollect() {
       setSelected([]);
       queryClient.invalidateQueries({ queryKey: [depositsUrl] });
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/premises-security-deposits"] });
+      if (agreementId) {
+        queryClient.invalidateQueries({
+          queryKey: [`/api/ioms/premises-security-deposits/for-agreement/${agreementId}`],
+        });
+        queryClient.invalidateQueries({ queryKey: [`/api/ioms/premises-agreements/${agreementId}`] });
+        queryClient.invalidateQueries({
+          predicate: (q) =>
+            typeof q.queryKey[0] === "string" &&
+            String(q.queryKey[0]).includes("/api/ioms/leave-licence-agreements"),
+        });
+      }
       try {
         await downloadIomsReceiptPdf(r.receiptId, r.receiptNo);
       } catch {
@@ -109,6 +221,7 @@ export default function PremisesSecurityDepositCollect() {
   });
 
   const receivedByLabel = user?.name ? `${user.name} (Logged in user)` : "Logged in user";
+  const cancelHref = fromUrl.returnTo || "/assets/security-deposits";
 
   return (
     <AppShell
@@ -126,55 +239,72 @@ export default function PremisesSecurityDepositCollect() {
       <Card className="mb-4">
         <CardHeader>
           <CardTitle className="text-base">Trader / entity</CardTitle>
+          <p className="text-xs text-muted-foreground">
+            {payerLocked
+              ? "Pre-filled from the page you came from. Selection is locked for this collection."
+              : "Search and select a trader licence or entity, then tick unreceipted deposits below."}
+          </p>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="space-y-1">
+        <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2">
             <Label>Type</Label>
-            <Select
-              value={payerKind}
-              onValueChange={(v) => {
-                setPayerKind(v as "TraderLicence" | "Entity");
-                setPayerRefId("");
-                setSelected([]);
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="TraderLicence">Trader licence</SelectItem>
-                <SelectItem value="Entity">Entity</SelectItem>
-              </SelectContent>
-            </Select>
+            {payerLocked ? (
+              <Input
+                readOnly
+                className="bg-muted/50"
+                value={payerKind === "TraderLicence" ? "Trader licence" : "Entity"}
+              />
+            ) : (
+              <RadioGroup
+                value={payerKind}
+                onValueChange={(v) => {
+                  setPayerKind(v as "TraderLicence" | "Entity");
+                  setPayerRefId("");
+                  setSelected([]);
+                }}
+                className="flex flex-wrap gap-4 pt-1"
+              >
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <RadioGroupItem value="TraderLicence" id="sd-type-trader" />
+                  Trader licence
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <RadioGroupItem value="Entity" id="sd-type-entity" />
+                  Entity
+                </label>
+              </RadioGroup>
+            )}
           </div>
-          <div className="space-y-1">
+          <div className="space-y-2">
             <Label>{payerKind === "TraderLicence" ? "Licence" : "Entity"}</Label>
-            <Select
-              value={payerRefId || "__pick__"}
-              onValueChange={(v) => {
-                setPayerRefId(v === "__pick__" ? "" : v);
-                setSelected([]);
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Select…" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__pick__">Select…</SelectItem>
-                {payerKind === "TraderLicence"
-                  ? licences.map((l) => (
-                      <SelectItem key={l.id} value={l.id}>
-                        {l.firmName}
-                      </SelectItem>
-                    ))
-                  : entities.map((e) => (
-                      <SelectItem key={e.id} value={e.id}>
-                        {e.entityCode ? `${e.entityCode} · ` : ""}
-                        {e.name}
-                      </SelectItem>
-                    ))}
-              </SelectContent>
-            </Select>
+            {payerLocked ? (
+              <Input readOnly className="bg-muted/50" value={lockedPayerLabel || payerRefId} />
+            ) : payerKind === "TraderLicence" ? (
+              <TraderLicenceSearchSelect
+                value={payerRefId}
+                onValueChange={(v) => {
+                  setPayerRefId(v);
+                  setSelected([]);
+                }}
+                searchBy="all"
+                searchPlaceholder="Type licence no. or name…"
+                placeholder="Search trader licence…"
+                allYards
+              />
+            ) : (
+              <LocalSearchSelect
+                value={payerRefId}
+                onValueChange={(v) => {
+                  setPayerRefId(v);
+                  setSelected([]);
+                }}
+                options={entityOptions}
+                placeholder="Search entity…"
+                searchPlaceholder="Type entity name or code…"
+                emptyMessage="No matching entities."
+                allowClear
+              />
+            )}
           </div>
         </CardContent>
       </Card>
@@ -256,7 +386,7 @@ export default function PremisesSecurityDepositCollect() {
             />
             <div className="flex gap-2">
               <Button variant="outline" asChild>
-                <Link href="/assets/security-deposits">Cancel</Link>
+                <Link href={cancelHref}>Cancel</Link>
               </Button>
               <Button
                 disabled={mutate.isPending || selected.length === 0}

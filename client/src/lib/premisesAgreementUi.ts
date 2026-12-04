@@ -26,6 +26,7 @@ export function renewalStatusBadgeClass(status: string): string {
       return "bg-amber-500/10 text-amber-800 border-amber-500/30";
     case "Expired":
     case "PenaltyApplicable":
+    case "Rejected":
       return "bg-destructive/10 text-destructive border-destructive/20";
     case "Renewed":
       return "bg-violet-500/10 text-violet-700 border-violet-500/20";
@@ -60,6 +61,7 @@ export function renewalStatusSubtext(args: {
   if (args.status === "RentRevisionPending") return "Renewal initiated — approval pending";
   if (args.status === "NoticeGenerated") return "Notice generated";
   if (args.status === "RenewalInitiated" || args.status === "RenewalPending") return "Continue renewal";
+  if (args.status === "Rejected") return "Agreement rejected — premises released";
   return "";
 }
 

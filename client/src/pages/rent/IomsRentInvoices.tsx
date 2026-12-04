@@ -102,13 +102,23 @@ export default function IomsRentInvoices() {
         const err = await res.json().catch(() => ({}));
         throw new Error((err as { error?: string }).error ?? res.statusText);
       }
-      return res.json() as Promise<{ ok: boolean; created: number; skipped: number; periodMonth: string }>;
+      return res.json() as Promise<{
+        ok: boolean;
+        created: number;
+        skipped: number;
+        periodMonth: string;
+        periodMonths?: string[];
+      }>;
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/rent/invoices"] });
+      const range =
+        data.periodMonths && data.periodMonths.length > 1
+          ? `${data.periodMonths[0]} → ${data.periodMonths[data.periodMonths.length - 1]}`
+          : data.periodMonth;
       toast({
         title: "Monthly draft generation",
-        description: `Period ${data.periodMonth}: ${data.created} created, ${data.skipped} skipped (allotment already has an invoice).`,
+        description: `Period ${range}: ${data.created} created, ${data.skipped} skipped (already invoiced or ineligible).`,
       });
     },
     onError: (e: Error) => {

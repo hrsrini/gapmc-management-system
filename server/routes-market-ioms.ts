@@ -3465,7 +3465,9 @@ export function registerMarketIomsRoutes(app: Express) {
                 : [null];
             const createdBy = req.user?.id ?? "system";
             const created = await createIomsReceipt({
+              req,
               yardId: existing.checkPostId,
+              originalTransactionLocationId: existing.checkPostId,
               revenueHead: "MarketFee",
               payerName: licence?.firmName ?? existing.traderLicenceId ?? existing.fromFirm ?? "—",
               payerType: existing.traderLicenceId ? "TraderLicence" : "Other",

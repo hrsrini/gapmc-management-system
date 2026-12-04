@@ -85,10 +85,22 @@ function inclusiveMonthCount(y1: number, m1: number, y2: number, m2: number): nu
 }
 
 /**
+ * Within any interest month, day-of-month slab:
+ * 1–10 → 0 (10th-day grace every month), 11–15 → 0.5, 16–end → 1.
+ */
+export function rentInterestMonthDaySlab(dayOfMonth: number): number {
+  const d = Number(dayOfMonth);
+  if (!Number.isFinite(d) || d < 1) return 0;
+  if (d <= 10) return 0;
+  if (d <= 15) return 0.5;
+  return 1;
+}
+
+/**
  * Interest months N for delayed rent.
- * First month after rent period: 1–10 → 0, 11–15 → 0.5, 16–end → 1.
+ * First month after rent period (and every later payment month): 1–10 → 0, 11–15 → 0.5, 16–end → 1.
  * Later months: full months from that first month through the month before payment,
- * plus payment-month slab (1–15 → 0.5, 16–end → 1).
+ * plus the payment-month day slab (grace through the 10th applies every month).
  */
 export function computeDelayedRentInterestMonthsN(
   periodMonth: string,
@@ -105,15 +117,12 @@ export function computeDelayedRentInterestMonthsN(
   if (payIdx < firstIdx) return 0;
 
   if (payIdx === firstIdx) {
-    if (pay.d <= 10) return 0;
-    if (pay.d <= 15) return 0.5;
-    return 1;
+    return rentInterestMonthDaySlab(pay.d);
   }
 
   const prev = addMonths(pay.y, pay.m, -1);
   const fullMonths = inclusiveMonthCount(first.y, first.m, prev.y, prev.m);
-  const slab = pay.d <= 15 ? 0.5 : 1;
-  return fullMonths + slab;
+  return fullMonths + rentInterestMonthDaySlab(pay.d);
 }
 
 /**

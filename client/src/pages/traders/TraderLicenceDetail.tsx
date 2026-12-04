@@ -41,6 +41,7 @@ import {
   AssetAllotmentManageDialog,
   type ManagedAssetAllotment,
 } from "@/components/assets/AssetAllotmentManageDialog";
+import { hrefForLegacyAllotmentPremisesAgreement } from "@/lib/premises-agreement-nav";
 import { formatInr } from "@/lib/formatInr";
 import { govtGstCategoriesForSelect } from "@/lib/govtGstExemptSelect";
 import { localCalendarYmd } from "@shared/premises-allocation";
@@ -426,14 +427,31 @@ export default function TraderLicenceDetail() {
         _approval: allocationApprovalBadge(appr),
         _tenancy: allocationTenancyBadge(a.status),
         _actions: canUpdateLicence ? (
-          <Button type="button" variant="ghost" size="sm" className="h-8 px-2" onClick={() => setManageAllotment(a)}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 px-2"
+            onClick={() => {
+              void (async () => {
+                const href = await hrefForLegacyAllotmentPremisesAgreement(a.id, {
+                  approvalStatus: a.approvalStatus,
+                });
+                if (href) {
+                  setLocation(href);
+                  return;
+                }
+                setManageAllotment(a);
+              })();
+            }}
+          >
             <Pencil className="h-4 w-4" />
             <span className="sr-only">Edit allotment</span>
           </Button>
         ) : null,
       };
     });
-  }, [allotments, assetDisplayById, canUpdateLicence]);
+  }, [allotments, assetDisplayById, canUpdateLicence, setLocation]);
 
   useEffect(() => {
     if (!id) setLocation("/traders/licences");
@@ -751,6 +769,16 @@ export default function TraderLicenceDetail() {
                   <Link href={`/rent/ioms/advance-deposits?traderLicenceId=${encodeURIComponent(licence.id)}`}>
                     <Landmark className="h-4 w-4 mr-1" />
                     Advance Rent Deposit
+                  </Link>
+                </Button>
+              ) : null}
+              {!historicalMode && canUpdateLicence ? (
+                <Button variant="outline" size="sm" asChild>
+                  <Link
+                    href={`/assets/security-deposits/collect?traderLicenceId=${encodeURIComponent(licence.id)}&returnTo=${encodeURIComponent(`/traders/licences/${licence.id}`)}`}
+                  >
+                    <Receipt className="h-4 w-4 mr-1" />
+                    Collect security deposit
                   </Link>
                 </Button>
               ) : null}

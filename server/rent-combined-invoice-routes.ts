@@ -166,6 +166,7 @@ export function registerRentCombinedInvoiceRoutes(app: Express) {
       }
       const createdBy = req.user?.id ?? "system";
       const result = await recordCombinedBundlePayment({
+        req,
         bundleId: id,
         amount,
         allocations: allocations.map((a: { invoiceId?: string; amount?: number }) => ({

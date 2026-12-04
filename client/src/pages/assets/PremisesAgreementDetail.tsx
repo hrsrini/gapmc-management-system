@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "wouter";
+import { Link, useLocation, useParams, useSearch } from "wouter";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -15,12 +15,16 @@ import { useToast } from "@/hooks/use-toast";
 import { useYardLabels } from "@/hooks/useYardLabels";
 import { useAuth } from "@/context/AuthContext";
 import { formatInr } from "@/lib/formatInr";
+import { downloadIomsReceiptPdf } from "@/lib/downloadIomsReceiptPdf";
 import { renewalStatusBadgeClass, renewalStatusLabel, ymdToDmy } from "@/lib/premisesAgreementUi";
 import { cn } from "@/lib/utils";
+import { Download, Loader2 } from "lucide-react";
 
 export default function PremisesAgreementDetail() {
   const params = useParams<{ id: string }>();
   const id = params.id;
+  const search = useSearch();
+  const [, setLocation] = useLocation();
   const { toast } = useToast();
   const qc = useQueryClient();
   const { can, user } = useAuth();
@@ -28,19 +32,55 @@ export default function PremisesAgreementDetail() {
   const tiers = (user?.roles ?? []).map((r) => r.tier);
   const canVerify = can("M-02", "Update") && (tiers.includes("DV") || tiers.includes("ADMIN"));
   const canApprove = can("M-02", "Update") && (tiers.includes("DA") || tiers.includes("ADMIN"));
-  const fileRef = useRef<HTMLInputElement>(null);
   const [remarks, setRemarks] = useState("");
-  const [checkSigned, setCheckSigned] = useState(false);
   const [checkDates, setCheckDates] = useState(false);
   const [checkRent, setCheckRent] = useState(false);
   const [manageLineId, setManageLineId] = useState<string | null>(null);
   const [tenancyChoice, setTenancyChoice] = useState<"Active" | "Vacating" | "Vacated">("Active");
   const [vacatedOn, setVacatedOn] = useState(new Date().toISOString().slice(0, 10));
 
+  useEffect(() => {
+    const q = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    const line = q.get("manageLine")?.trim();
+    setManageLineId(line || null);
+  }, [search, id]);
+
   const { data, isLoading } = useQuery<Record<string, unknown>>({
     queryKey: [`/api/ioms/premises-agreements/${id}`],
     enabled: Boolean(id),
   });
+
+  const { data: sdBundle, isLoading: sdLoading } = useQuery<{
+    deposits: Array<{
+      id: string;
+      premisesLabel?: string | null;
+      amount: number;
+      status: string;
+      depositReceiptId?: string | null;
+      depositReceiptNo?: string | null;
+    }>;
+    receipts: Array<{
+      receiptId: string;
+      receiptNo: string;
+      receiptDate: string;
+      amount: number;
+      premisesLabels: string[];
+      particulars?: string;
+      premisesLines?: Array<{ premisesLabel: string; amount: number }>;
+    }>;
+  }>({
+    queryKey: [`/api/ioms/premises-security-deposits/for-agreement/${id}`],
+    enabled: Boolean(id),
+    queryFn: async () => {
+      const res = await fetch(`/api/ioms/premises-security-deposits/for-agreement/${encodeURIComponent(id!)}`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed to load security deposits");
+      return res.json();
+    },
+  });
+
+  const [receiptBusyId, setReceiptBusyId] = useState<string | null>(null);
 
   const workflow = useMutation({
     mutationFn: async (approvalStatus: string) => {
@@ -62,26 +102,6 @@ export default function PremisesAgreementDetail() {
       void qc.invalidateQueries({ queryKey: [`/api/ioms/premises-agreements/${id}`] });
     },
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
-  });
-
-  const upload = useMutation({
-    mutationFn: async (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch(`/api/ioms/premises-agreements/${id}/agreement-doc`, {
-        method: "POST",
-        credentials: "include",
-        body: fd,
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error((body as { error?: string }).error ?? res.statusText);
-      return body;
-    },
-    onSuccess: () => {
-      toast({ title: "Agreement uploaded" });
-      void qc.invalidateQueries({ queryKey: [`/api/ioms/premises-agreements/${id}`] });
-    },
-    onError: (e: Error) => toast({ title: "Upload failed", description: e.message, variant: "destructive" }),
   });
 
   if (isLoading || !data) {
@@ -148,7 +168,9 @@ export default function PremisesAgreementDetail() {
                       ? "Draft · awaiting DV"
                       : approval === "Verified"
                         ? "Verified · awaiting DA"
-                        : `${approval} · ${renewalStatusLabel(renewal)}`}
+                        : approval === "Rejected"
+                          ? "Rejected · premises released"
+                          : `${approval} · ${renewalStatusLabel(renewal)}`}
                   </Badge>
                 </div>
                 <p className="text-sm text-muted-foreground mt-1">
@@ -156,13 +178,6 @@ export default function PremisesAgreementDetail() {
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                {data.agreementDocFile ? (
-                  <Button asChild variant="outline" size="sm">
-                    <a href={`/api/ioms/premises-agreements/${id}/agreement-doc`} target="_blank" rel="noreferrer">
-                      Open agreement PDF
-                    </a>
-                  </Button>
-                ) : null}
                 {approval === "Approved" && (
                   <Button asChild variant="default" size="sm">
                     <Link href={`/assets/agreements/leave-licence/new?premisesAgreementId=${id}`}>
@@ -170,6 +185,24 @@ export default function PremisesAgreementDetail() {
                     </Link>
                   </Button>
                 )}
+                {(() => {
+                  const track = String(data.track ?? "TrackA");
+                  const traderId = String(data.traderLicenceId ?? "").trim();
+                  const entityId = String(data.entityId ?? "").trim();
+                  const returnTo = encodeURIComponent(`/assets/agreements/${id}`);
+                  const agreementQs = `premisesAgreementId=${encodeURIComponent(id!)}&returnTo=${returnTo}`;
+                  const collectHref =
+                    track === "TrackB" && entityId
+                      ? `/assets/security-deposits/collect?entityId=${encodeURIComponent(entityId)}&${agreementQs}`
+                      : traderId
+                        ? `/assets/security-deposits/collect?traderLicenceId=${encodeURIComponent(traderId)}&${agreementQs}`
+                        : `/assets/security-deposits/collect?${agreementQs}`;
+                  return (
+                    <Button asChild variant="outline" size="sm">
+                      <Link href={collectHref}>Collect security deposit</Link>
+                    </Button>
+                  );
+                })()}
                 <Button asChild variant="outline" size="sm">
                   <Link href={`/assets/agreements/${id}/renew`}>Renew</Link>
                 </Button>
@@ -267,53 +300,126 @@ export default function PremisesAgreementDetail() {
             </Card>
 
             <Card>
-              <CardHeader>
-                <CardTitle className="text-base">2. Signed agreement</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
-                  <div>
-                    {data.agreementDocFile ? (
-                      <>
-                        <div className="font-medium">{String(data.agreementDocFile)}</div>
-                        <div className="text-muted-foreground text-xs">
-                          Version kept on replace. Earlier versions are kept.
-                        </div>
-                      </>
-                    ) : (
-                      <span className="text-muted-foreground">No file attached yet.</span>
-                    )}
-                  </div>
-                  <div className="flex gap-2">
-                    {data.agreementDocFile ? (
-                      <Button asChild size="sm" variant="outline">
-                        <a href={`/api/ioms/premises-agreements/${id}/agreement-doc`} target="_blank" rel="noreferrer">
-                          View
-                        </a>
-                      </Button>
-                    ) : null}
-                    <input
-                      ref={fileRef}
-                      type="file"
-                      accept=".pdf,application/pdf"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) upload.mutate(f);
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={approval === "Approved"}
-                      onClick={() => fileRef.current?.click()}
-                    >
-                      {data.agreementDocFile ? "Replace" : "Upload"}
-                    </Button>
-                  </div>
+              <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">2. Security deposit receipts</CardTitle>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Consolidated SECDEP receipts for this Agreement ID. Download / print to hand over to the allottee.
+                  </p>
                 </div>
-                <p className="text-xs text-muted-foreground">Replacing the file adds a new version. Earlier versions are kept.</p>
+                <Button asChild variant="outline" size="sm">
+                  <Link
+                    href={(() => {
+                      const track = String(data.track ?? "TrackA");
+                      const traderId = String(data.traderLicenceId ?? "").trim();
+                      const entityId = String(data.entityId ?? "").trim();
+                      const returnTo = encodeURIComponent(`/assets/agreements/${id}`);
+                      const agreementQs = `premisesAgreementId=${encodeURIComponent(id!)}&returnTo=${returnTo}`;
+                      if (track === "TrackB" && entityId) {
+                        return `/assets/security-deposits/collect?entityId=${encodeURIComponent(entityId)}&${agreementQs}`;
+                      }
+                      if (traderId) {
+                        return `/assets/security-deposits/collect?traderLicenceId=${encodeURIComponent(traderId)}&${agreementQs}`;
+                      }
+                      return `/assets/security-deposits/collect?${agreementQs}`;
+                    })()}
+                  >
+                    Collect / consolidate
+                  </Link>
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                {sdLoading ? (
+                  <p className="text-muted-foreground">Loading deposits…</p>
+                ) : (
+                  <>
+                    <div className="rounded-md border divide-y">
+                      {(sdBundle?.deposits ?? []).length === 0 ? (
+                        <p className="p-3 text-muted-foreground">
+                          No deposit rows yet. Use Collect security deposit after allotment amounts are set.
+                        </p>
+                      ) : (
+                        (sdBundle?.deposits ?? []).map((d) => (
+                          <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                            <span className="font-medium">{d.premisesLabel || d.id}</span>
+                            <div className="text-right">
+                              <div>{formatInr(d.amount)}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {d.depositReceiptNo
+                                  ? `Receipted · ${d.depositReceiptNo}`
+                                  : `${d.status} · unreceipted`}
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    {(sdBundle?.receipts ?? []).length > 0 ? (
+                      <div className="space-y-2">
+                        <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                          Generated receipts
+                        </p>
+                        {(sdBundle?.receipts ?? []).map((r) => (
+                          <div
+                            key={r.receiptId}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <a
+                                href={`/api/ioms/receipts/${encodeURIComponent(r.receiptId)}/pdf`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-medium text-primary underline underline-offset-2"
+                              >
+                                {r.receiptNo}
+                              </a>
+                              <div className="text-xs text-muted-foreground">
+                                {r.receiptDate ? ymdToDmy(r.receiptDate) : "—"} · {formatInr(r.amount)}
+                              </div>
+                              <div className="text-xs text-muted-foreground mt-0.5 break-words">
+                                {r.particulars ||
+                                  (r.premisesLabels.length
+                                    ? r.premisesLabels.join(", ")
+                                    : "Security deposit")}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={receiptBusyId === r.receiptId}
+                              onClick={() => {
+                                setReceiptBusyId(r.receiptId);
+                                void downloadIomsReceiptPdf(r.receiptId, r.receiptNo)
+                                  .catch((e: Error) =>
+                                    toast({
+                                      title: "Download failed",
+                                      description: e.message,
+                                      variant: "destructive",
+                                    }),
+                                  )
+                                  .finally(() => setReceiptBusyId(null));
+                              }}
+                            >
+                              {receiptBusyId === r.receiptId ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <>
+                                  <Download className="h-4 w-4 mr-1" />
+                                  Download / print
+                                </>
+                              )}
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        No SECDEP receipt generated for this agreement yet.
+                      </p>
+                    )}
+                  </>
+                )}
               </CardContent>
             </Card>
 
@@ -322,10 +428,6 @@ export default function PremisesAgreementDetail() {
                 <CardTitle className="text-base">3. Verification checklist</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                <label className="flex items-start gap-2 text-sm">
-                  <Checkbox checked={checkSigned} onCheckedChange={(c) => setCheckSigned(Boolean(c))} />
-                  <span>Agreement is signed by both parties.</span>
-                </label>
                 <label className="flex items-start gap-2 text-sm">
                   <Checkbox checked={checkDates} onCheckedChange={(c) => setCheckDates(Boolean(c))} />
                   <span>Dates, period number and revision frequency match the draft.</span>
@@ -409,16 +511,12 @@ export default function PremisesAgreementDetail() {
                     {approval === "Draft" && canVerify && (
                       <Button
                         onClick={() => {
-                          if (!checkSigned || !checkDates || !checkRent) {
+                          if (!checkDates || !checkRent) {
                             toast({
                               title: "Complete checklist",
                               description: "Tick all verification items before submitting.",
                               variant: "destructive",
                             });
-                            return;
-                          }
-                          if (!data.agreementDocFile) {
-                            toast({ title: "Upload signed agreement first", variant: "destructive" });
                             return;
                           }
                           workflow.mutate("Verified");
@@ -449,13 +547,6 @@ export default function PremisesAgreementDetail() {
               <div className="flex gap-2 mt-2">
                 <Badge>{approval}</Badge>
                 <Badge variant="secondary">{String(manageLine?.tenancyStatus)}</Badge>
-                {data.agreementDocFile ? (
-                  <Button asChild size="sm" variant="outline">
-                    <a href={`/api/ioms/premises-agreements/${id}/agreement-doc`} target="_blank" rel="noreferrer">
-                      Open agreement PDF
-                    </a>
-                  </Button>
-                ) : null}
               </div>
             </div>
 
@@ -543,7 +634,13 @@ export default function PremisesAgreementDetail() {
             </Card>
 
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setManageLineId(null)}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setManageLineId(null);
+                  if (id) setLocation(`/assets/agreements/${id}`);
+                }}
+              >
                 Cancel
               </Button>
               <Button

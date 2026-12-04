@@ -258,6 +258,7 @@ export async function recordCombinedBundlePayment(args: {
   allocations: RentCombinedInvoiceAllocation[];
   createdBy: string;
   counterPayment?: ParsedCounterDuesPayment | null;
+  req?: import("express").Request | null;
 }): Promise<
   | { ok: true; receiptId: string; receiptNo: string }
   | { ok: false; code: string; message: string; details?: Record<string, unknown> }
@@ -347,6 +348,7 @@ export async function recordCombinedBundlePayment(args: {
   });
 
   const created = await createIomsReceipt({
+    req: args.req ?? null,
     yardId: bundle.yardId,
     revenueHead,
     payerName: cp.payerName,

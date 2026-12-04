@@ -54,6 +54,22 @@ function ageFromDob(dob: string | null | undefined): string | null {
 }
 
 async function loadSecurityDepositReceipts(premisesAgreementId: string, legacyIds: string[]) {
+  const { listDepositsAndReceiptsForAgreement } = await import("./premises-security-deposit");
+  const bundled = await listDepositsAndReceiptsForAgreement(premisesAgreementId);
+  if (bundled.receipts.length > 0) {
+    const sorted = [...bundled.receipts].sort((a, b) =>
+      String(a.receiptDate).localeCompare(String(b.receiptDate)),
+    );
+    return sorted.map((r, i) => ({
+      kind: (i === 0 ? "Original" : "Differential") as "Original" | "Differential",
+      receiptId: r.receiptId,
+      receiptNo: r.receiptNo,
+      receiptDate: r.receiptDate,
+      amount: roundMoney2(r.amount),
+      particulars: r.particulars || (i === 0 ? "Original security deposit" : "Differential security deposit"),
+      premisesLines: r.premisesLines ?? [],
+    }));
+  }
   const ids = [premisesAgreementId, ...legacyIds].filter(Boolean);
   if (!ids.length) return [];
   const rows = await db
@@ -66,13 +82,40 @@ async function loadSecurityDepositReceipts(premisesAgreementId: string, legacyId
       ),
     )
     .orderBy(iomsReceipts.createdAt);
-  return rows.map((r, i) => ({
-    kind: (i === 0 ? "Original" : "Differential") as "Original" | "Differential",
-    receiptNo: r.receiptNo,
-    receiptDate: String(r.createdAt ?? "").slice(0, 10),
-    amount: roundMoney2(Number(r.totalAmount ?? r.amount ?? 0)),
-    particulars: i === 0 ? "Original security deposit" : "Differential security deposit",
-  }));
+  return rows.map((r, i) => {
+    let premisesLines: Array<{ premisesLabel: string; amount: number }> = [];
+    let particulars = i === 0 ? "Original security deposit" : "Differential security deposit";
+    try {
+      const raw = r.m03BreakdownJson ? JSON.parse(r.m03BreakdownJson) : null;
+      if (raw?.kind === "M02_SECDEP_CONSOLIDATED" && Array.isArray(raw.lines)) {
+        premisesLines = raw.lines
+          .map((row: { premisesLabel?: string; amount?: number }) => ({
+            premisesLabel: String(row.premisesLabel ?? "").trim(),
+            amount: roundMoney2(Number(row.amount ?? 0)),
+          }))
+          .filter((x: { premisesLabel: string; amount: number }) => x.premisesLabel && x.amount > 0);
+        if (premisesLines.length) {
+          particulars = premisesLines
+            .map(
+              (l, idx) =>
+                `Premises ${idx + 1} (${l.premisesLabel}): ₹${l.amount.toLocaleString("en-IN")}`,
+            )
+            .join("; ");
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return {
+      kind: (i === 0 ? "Original" : "Differential") as "Original" | "Differential",
+      receiptId: r.id,
+      receiptNo: r.receiptNo,
+      receiptDate: String(r.createdAt ?? "").slice(0, 10),
+      amount: roundMoney2(Number(r.totalAmount ?? r.amount ?? 0)),
+      particulars,
+      premisesLines,
+    };
+  });
 }
 
 export async function buildPrefillSnapshot(premisesAgreementId: string): Promise<LeaveLicenceSnapshot> {
@@ -196,20 +239,7 @@ export async function buildPrefillSnapshot(premisesAgreementId: string): Promise
     originalDepositHeld: originalHeld,
     differentialDeposit: roundMoney2(differential),
     totalDeposit: 0,
-    depositReceipts:
-      depositReceipts.length > 0
-        ? depositReceipts
-        : originalHeld > 0
-          ? [
-              {
-                kind: "Original",
-                receiptNo: "",
-                receiptDate: "",
-                amount: originalHeld,
-                particulars: "Original security deposit",
-              },
-            ]
-          : [],
+    depositReceipts: depositReceipts.length > 0 ? depositReceipts : [],
     continuousMonthsForTermination: DEFAULT_TERMINATION_MONTHS,
     noticeDays: DEFAULT_NOTICE_DAYS,
     rentDueDay: DEFAULT_RENT_DUE_DAY,
@@ -281,6 +311,36 @@ export async function getLeaveLicenceDetail(id: string) {
       snapshot = applyDerivedFields(JSON.parse(current.snapshotJson) as LeaveLicenceSnapshot);
     } catch {
       snapshot = null;
+    }
+  }
+  // Always surface live SECDEP receipts (receipt no., date, premises particulars, PDF id).
+  // Drop legacy placeholder rows that only carry an amount with no receipt.
+  if (snapshot && row.premisesAgreementId) {
+    try {
+      const live = await loadSecurityDepositReceipts(row.premisesAgreementId, []);
+      if (live.length > 0) {
+        const originalHeld =
+          live.find((r) => r.kind === "Original")?.amount ??
+          live.reduce((s, r) => s + r.amount, 0);
+        const differentialHeld =
+          live.filter((r) => r.kind === "Differential").reduce((s, r) => s + r.amount, 0) || 0;
+        snapshot = applyDerivedFields({
+          ...snapshot,
+          depositReceipts: live,
+          originalDepositHeld: originalHeld || snapshot.originalDepositHeld,
+          differentialDeposit: differentialHeld || snapshot.differentialDeposit,
+          totalDeposit: originalHeld + differentialHeld || snapshot.totalDeposit,
+        });
+      } else {
+        const cleaned = (snapshot.depositReceipts ?? []).filter((r) =>
+          Boolean(r.receiptNo?.trim() || r.receiptId?.trim()),
+        );
+        if (cleaned.length !== (snapshot.depositReceipts ?? []).length) {
+          snapshot = applyDerivedFields({ ...snapshot, depositReceipts: cleaned });
+        }
+      }
+    } catch {
+      /* keep saved snapshot */
     }
   }
   return { ...row, versions, currentVersion: current, snapshot };

@@ -567,25 +567,68 @@ export default function LeaveLicenceAgreementGenerator() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left border-b">
-                    <th className="py-2">Receipt</th>
-                    <th className="py-2">Date</th>
+                    <th className="py-2">Receipt No.</th>
+                    <th className="py-2">Date of payment</th>
                     <th className="py-2">Particulars</th>
                     <th className="py-2">Amount</th>
+                    <th className="py-2">Receipt PDF</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(derived.depositReceipts ?? []).map((r, idx) => (
-                    <tr key={`${r.receiptNo}-${idx}`} className="border-b border-border/50">
-                      <td className="py-2 font-mono text-xs">{r.receiptNo || "—"}</td>
-                      <td className="py-2">{r.receiptDate ? ymdToDmy(r.receiptDate) : "—"}</td>
-                      <td className="py-2">{r.particulars}</td>
-                      <td className="py-2">{formatInr(r.amount)}</td>
-                    </tr>
-                  ))}
-                  {!derived.depositReceipts?.length && (
+                  {(derived.depositReceipts ?? [])
+                    .filter((r) => Boolean(r.receiptNo?.trim() || r.receiptId?.trim()))
+                    .map((r, idx) => (
+                      <tr key={`${r.receiptId || r.receiptNo}-${idx}`} className="border-b border-border/50">
+                        <td className="py-2 font-mono text-xs">
+                          {r.receiptId ? (
+                            <a
+                              href={`/api/ioms/receipts/${encodeURIComponent(r.receiptId)}/pdf`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-primary underline underline-offset-2"
+                            >
+                              {r.receiptNo || "Open PDF"}
+                            </a>
+                          ) : (
+                            r.receiptNo || "—"
+                          )}
+                        </td>
+                        <td className="py-2">{r.receiptDate ? ymdToDmy(r.receiptDate) : "—"}</td>
+                        <td className="py-2 max-w-md">
+                          {r.particulars ||
+                            (r.premisesLines?.length
+                              ? r.premisesLines
+                                  .map(
+                                    (l, i) =>
+                                      `Premises ${i + 1} (${l.premisesLabel}): ${formatInr(l.amount)}`,
+                                  )
+                                  .join("; ")
+                              : "Security deposit")}
+                        </td>
+                        <td className="py-2">{formatInr(r.amount)}</td>
+                        <td className="py-2">
+                          {r.receiptId ? (
+                            <a
+                              href={`/api/ioms/receipts/${encodeURIComponent(r.receiptId)}/pdf`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-primary underline underline-offset-2 text-xs"
+                            >
+                              View / print PDF
+                            </a>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  {!(derived.depositReceipts ?? []).some((r) => Boolean(r.receiptNo?.trim() || r.receiptId?.trim())) && (
                     <tr>
-                      <td colSpan={4} className="py-2 text-muted-foreground">
-                        No security-deposit receipts linked yet. Held amount: {formatInr(derived.originalDepositHeld)}
+                      <td colSpan={5} className="py-2 text-muted-foreground">
+                        No SECDEP receipt linked yet (required / held{" "}
+                        {formatInr(derived.originalDepositHeld || requiredDep)}). Use Collect / consolidate
+                        on the allotment detail, then reopen Leave &amp; Licence to show receipt no., payment
+                        date, premises particulars, and PDF link.
                       </td>
                     </tr>
                   )}

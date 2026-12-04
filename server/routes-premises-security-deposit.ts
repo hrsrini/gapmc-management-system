@@ -14,11 +14,13 @@ import {
   generateConsolidatedSecdepReceipt,
   getSdLedgerForPayer,
   getSdRefundProposalDetail,
+  listDepositsAndReceiptsForAgreement,
   listDepositsForPayer,
   listRefundableDepositsForPayer,
   listSdDepositRegister,
   rejectSdRefundProposal,
   returnSdRefundProposal,
+  syncDepositsForPremisesAgreement,
   verifySdRefundProposal,
 } from "./premises-security-deposit";
 
@@ -69,15 +71,37 @@ export function registerPremisesSecurityDepositRoutes(app: Express) {
       if (!payerType || !payerRefId) {
         return sendApiError(res, 400, "PAYER_REQUIRED", "payerType and payerRefId are required.");
       }
+      const premisesAgreementId = String(req.query.premisesAgreementId ?? "").trim() || undefined;
+      if (premisesAgreementId) {
+        await syncDepositsForPremisesAgreement(premisesAgreementId);
+      }
       const mode = String(req.query.mode ?? "all");
       const rows =
         mode === "refundable"
           ? await listRefundableDepositsForPayer({ payerType, payerRefId })
-          : await listDepositsForPayer({ payerType, payerRefId });
+          : await listDepositsForPayer({ payerType, payerRefId, premisesAgreementId });
       res.json(rows);
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to list deposits for payer");
+    }
+  });
+
+  /** Deposits + SECDEP receipts for one premises agreement (Edit Allotment). */
+  app.get("/api/ioms/premises-security-deposits/for-agreement/:agreementId", async (req, res) => {
+    try {
+      if (!hasPermission(req.user, "M-02", "Read")) {
+        return sendApiError(res, 403, "SD_READ_DENIED", "No permission.");
+      }
+      const agreementId = String(req.params.agreementId ?? "").trim();
+      if (!agreementId) {
+        return sendApiError(res, 400, "AGREEMENT_REQUIRED", "agreementId is required.");
+      }
+      const payload = await listDepositsAndReceiptsForAgreement(agreementId);
+      res.json(payload);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to load agreement security deposits");
     }
   });
 

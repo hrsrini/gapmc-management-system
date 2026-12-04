@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./db";
 import {
@@ -44,6 +44,7 @@ import {
   isPremisesAllocatable,
 } from "./premises-allocation-guard";
 import { syncPremisesStatusFromTenancy } from "./premises-status-sync";
+import { syncDepositsForPremisesAgreement } from "./premises-security-deposit";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -153,6 +154,38 @@ export async function getAgreementDetail(id: string) {
   if (!agr) return null;
   const list = await listPremisesAgreements({});
   return list.find((x) => x.id === id) ?? { ...agr, premises: [], premisesCount: 0, totalMonthlyRent: 0 };
+}
+
+/** Resolve New Premises Allocation agreement from a legacy asset/entity allotment bridge id. */
+export async function findPremisesAgreementByLegacyAllotmentId(allotmentId: string): Promise<{
+  agreementId: string;
+  agreementNo: string;
+  lineId: string;
+  approvalStatus: string;
+  track: string;
+} | null> {
+  const id = String(allotmentId ?? "").trim();
+  if (!id) return null;
+  const [line] = await db
+    .select()
+    .from(agreementPremisesLines)
+    .where(
+      or(
+        eq(agreementPremisesLines.legacyAssetAllotmentId, id),
+        eq(agreementPremisesLines.legacyEntityAllotmentId, id),
+      ),
+    )
+    .limit(1);
+  if (!line) return null;
+  const [agr] = await db.select().from(premisesAgreements).where(eq(premisesAgreements.id, line.agreementId)).limit(1);
+  if (!agr) return null;
+  return {
+    agreementId: agr.id,
+    agreementNo: agr.agreementNo,
+    lineId: line.id,
+    approvalStatus: agr.approvalStatus,
+    track: agr.track,
+  };
 }
 
 export async function createAgreementDraft(input: {
@@ -358,6 +391,7 @@ export async function createAgreementDraft(input: {
     });
   }
 
+  await syncDepositsForPremisesAgreement(agreementId);
   return getAgreementDetail(agreementId);
 }
 
@@ -386,6 +420,8 @@ export async function transitionAgreementApproval(args: {
   if (args.newStatus === "Rejected") {
     patch.rejectionRemarks = args.remarks ?? null;
     patch.daUser = args.userId ?? null;
+    // Stop renewal lifecycle and free premises for a fresh allotment.
+    patch.renewalStatus = "Rejected";
   }
   await db.update(premisesAgreements).set(patch as never).where(eq(premisesAgreements.id, args.id));
 
@@ -410,6 +446,27 @@ export async function transitionAgreementApproval(args: {
         await db
           .update(entityAllotments)
           .set({ approvalStatus: "Approved", status: "Active", approvedAt: ts, daUser: args.userId ?? null })
+          .where(eq(entityAllotments.id, line.legacyEntityAllotmentId));
+      }
+      await syncPremisesStatusFromTenancy(line.assetId);
+    }
+    await syncDepositsForPremisesAgreement(args.id);
+  } else if (args.newStatus === "Rejected") {
+    await db
+      .update(agreementPremisesLines)
+      .set({ tenancyStatus: "Rejected", updatedAt: ts })
+      .where(eq(agreementPremisesLines.agreementId, args.id));
+    for (const line of lines) {
+      if (line.legacyAssetAllotmentId) {
+        await db
+          .update(assetAllotments)
+          .set({ approvalStatus: "Rejected", status: "Rejected", daUser: args.userId ?? null })
+          .where(eq(assetAllotments.id, line.legacyAssetAllotmentId));
+      }
+      if (line.legacyEntityAllotmentId) {
+        await db
+          .update(entityAllotments)
+          .set({ approvalStatus: "Rejected", status: "Rejected", daUser: args.userId ?? null })
           .where(eq(entityAllotments.id, line.legacyEntityAllotmentId));
       }
       await syncPremisesStatusFromTenancy(line.assetId);
@@ -461,10 +518,37 @@ export async function updateAgreementDraft(
 ) {
   const [agr] = await db.select().from(premisesAgreements).where(eq(premisesAgreements.id, id)).limit(1);
   if (!agr) throw new Error("Agreement not found");
+  const ts = nowIso();
   await db
     .update(premisesAgreements)
-    .set({ ...patch, updatedAt: nowIso() } as never)
+    .set({ ...patch, updatedAt: ts } as never)
     .where(eq(premisesAgreements.id, id));
+
+  // Keep legacy allotment bridges in sync so M-03 "Generate monthly drafts" sees the uploaded PDF.
+  if (patch.agreementDocFile) {
+    const lines = await db
+      .select()
+      .from(agreementPremisesLines)
+      .where(eq(agreementPremisesLines.agreementId, id));
+    const docPatch = {
+      agreementDocFile: patch.agreementDocFile,
+      agreementDocUploadedAt: patch.agreementDocUploadedAt ?? ts,
+    };
+    for (const line of lines) {
+      if (line.legacyAssetAllotmentId) {
+        await db
+          .update(assetAllotments)
+          .set(docPatch)
+          .where(eq(assetAllotments.id, line.legacyAssetAllotmentId));
+      }
+      if (line.legacyEntityAllotmentId) {
+        await db
+          .update(entityAllotments)
+          .set(docPatch)
+          .where(eq(entityAllotments.id, line.legacyEntityAllotmentId));
+      }
+    }
+  }
   return getAgreementDetail(id);
 }
 

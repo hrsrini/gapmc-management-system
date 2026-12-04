@@ -294,6 +294,7 @@ export function registerManualReceiptRoutes(app: Express) {
       const postingHead = manualReceiptPostingHead(mrt.ledgerName);
 
       const created = await createIomsReceipt({
+        req,
         yardId,
         revenueHead: postingHead,
         payerName: payer.payerName,
@@ -512,6 +513,7 @@ export function registerManualReceiptRoutes(app: Express) {
 
       const createdBy = req.user?.id ?? "system";
       const created = await createIomsReceipt({
+        req,
         yardId,
         // Multi-head collections use the CONS series (GAPLMB/…/CONS/NNNN), not MISC/MFEE.
         revenueHead: "Consolidated",

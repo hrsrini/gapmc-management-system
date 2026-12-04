@@ -232,14 +232,18 @@ export function registerRentIomsRoutes(app: Express) {
         );
       }
       const { generateRentInvoicesForCurrentMonth } = await import("./cron-rent-invoices");
-      const { created, skipped, periodMonth } = await generateRentInvoicesForCurrentMonth({ skipSystemAudit: true });
+      const { created, skipped, periodMonth, periodMonths } = await generateRentInvoicesForCurrentMonth({
+        skipSystemAudit: true,
+        // Catch up months between agreement start and today (New Premises Allocation + late starts).
+        backfillFromAgreementStart: true,
+      });
       writeAuditLog(req, {
         module: "Rent/Tax",
         action: "GenerateMonthlyDrafts",
         recordId: periodMonth,
-        afterValue: { created, skipped, periodMonth, source: "manual" },
+        afterValue: { created, skipped, periodMonth, periodMonths, source: "manual" },
       }).catch((e) => console.error("Audit log failed:", e));
-      return res.json({ ok: true, created, skipped, periodMonth });
+      return res.json({ ok: true, created, skipped, periodMonth, periodMonths });
     } catch (e) {
       console.error(e);
       return sendApiError(res, 500, "INTERNAL_ERROR", "Failed to generate monthly draft invoices");
@@ -1360,6 +1364,7 @@ export function registerRentIomsRoutes(app: Express) {
           const cp = await resolveRentInvoiceCounterparty(row);
 
           const created = await createIomsReceipt({
+            req,
             yardId: row.yardId,
             revenueHead,
             payerName: cp.payerName,
