@@ -145,24 +145,24 @@ async function recordInterestSettlementForM03Receipt(
 
   const rows = await db.select().from(rentDepositLedger).where(inArray(rentDepositLedger.id, ids));
   if (rows.length !== ids.length) return "Rent deposit ledger: one or more interest ledger rows not found.";
-  let sumDebit = 0;
+  let sumNet = 0;
   for (const row of rows) {
     if (String(row.entryType) !== "Interest") return `Rent deposit ledger: row ${row.id} is not an Interest accrual.`;
     if (String(row.invoiceId ?? "") !== String(inv.id)) return "Rent deposit ledger: interest row does not match invoice.";
     const st = String(row.interestPaymentStatus ?? "").trim();
     if (st === "Paid") return "Rent deposit ledger: interest row already paid.";
-    sumDebit += Number(row.debit ?? 0);
+    sumNet += Number(row.debit ?? 0) - Number(row.credit ?? 0);
   }
-  sumDebit = Math.round(sumDebit * 100) / 100;
+  sumNet = Math.round(sumNet * 100) / 100;
   const interestAmount = Math.round(interestAmountIn * 100) / 100;
   if (interestAmount <= 0.01) return "Rent deposit ledger: interest amount invalid.";
   const { roundInterestToNearestRupee } = await import("./rent-interest");
-  const interestCeiled = roundInterestToNearestRupee(sumDebit);
-  // Exact ledger match, or collection of the whole-rupee rounded-up amount (Outstanding Dues policy).
-  const matchesLedger = Math.abs(sumDebit - interestAmount) <= 0.02;
-  const matchesCeil = Math.abs(interestCeiled - interestAmount) <= 0.02;
-  if (!matchesLedger && !matchesCeil) {
-    return `Rent deposit ledger: interest total ₹${interestAmount.toFixed(2)} does not match ledger debits ₹${sumDebit.toFixed(2)} (or rounded-up ₹${interestCeiled.toFixed(2)}).`;
+  const interestRounded = roundInterestToNearestRupee(Math.max(0, sumNet));
+  // Exact net ledger match, or collection of the nearest-rupee rounded amount (Outstanding Dues policy).
+  const matchesLedger = Math.abs(sumNet - interestAmount) <= 0.02;
+  const matchesRounded = Math.abs(interestRounded - interestAmount) <= 0.02;
+  if (!matchesLedger && !matchesRounded) {
+    return `Rent deposit ledger: interest total ₹${interestAmount.toFixed(2)} does not match ledger net ₹${sumNet.toFixed(2)} (or rounded ₹${interestRounded.toFixed(2)}).`;
   }
 
   const prev = await latestRentDepositLedgerRowForInvoice(inv);

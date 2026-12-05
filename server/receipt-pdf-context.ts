@@ -384,6 +384,37 @@ async function buildParticularRows(receipt: ReceiptRow): Promise<ReceiptPdfParti
     if (rentBase > 0.005) rows.push({ label: "Rent", amount: rentBase });
     if (cgst > 0.005) rows.push({ label: "CGST", amount: cgst });
     if (sgst > 0.005) rows.push({ label: "SGST", amount: sgst });
+    let roundingOff =
+      m03Br?.roundingAmount != null && Number.isFinite(Number(m03Br.roundingAmount))
+        ? Math.round(Number(m03Br.roundingAmount) * 100) / 100
+        : 0;
+    if (Math.abs(roundingOff) < 0.005 && String(receipt.sourceModule ?? "") === "M-03" && receipt.sourceRecordId) {
+      try {
+        const { rentInvoicePayableWithRounding } = await import("@shared/rent-invoice-gst");
+        const [invRound] = await db
+          .select({
+            rentAmount: rentInvoices.rentAmount,
+            cgst: rentInvoices.cgst,
+            sgst: rentInvoices.sgst,
+          })
+          .from(rentInvoices)
+          .where(eq(rentInvoices.id, String(receipt.sourceRecordId)))
+          .limit(1);
+        if (invRound) {
+          roundingOff = rentInvoicePayableWithRounding(
+            Number(invRound.rentAmount ?? 0),
+            0,
+            Number(invRound.cgst ?? 0),
+            Number(invRound.sgst ?? 0),
+          ).roundingAmount;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    if (Math.abs(roundingOff) >= 0.005) {
+      rows.push({ label: "Rounding Off", amount: roundingOff });
+    }
     const tds = Number(receipt.tdsAmount ?? 0);
     if (tds > 0.005) rows.push({ label: "TDS", amount: -tds });
     const interest = m03Br?.interestAmount != null ? Number(m03Br.interestAmount) : 0;

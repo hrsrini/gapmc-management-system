@@ -370,8 +370,37 @@ export function registerRentIomsRoutes(app: Express) {
       }
       const paidMap = await sumPaidM03ByInvoiceIds([id]);
       const paid = paidMap.get(id) ?? 0;
-      const total = Number(inv.totalAmount ?? 0);
+      const { m03InvoicePayableTotal } = await import("@shared/m03-receipt-breakdown");
+      const { rentInvoicePayableWithRounding } = await import("@shared/rent-invoice-gst");
+      const payable = rentInvoicePayableWithRounding(
+        Number(inv.rentAmount ?? 0),
+        0,
+        Number(inv.cgst ?? 0),
+        Number(inv.sgst ?? 0),
+      );
+      const total = m03InvoicePayableTotal(inv);
+      if (Math.abs(Number(inv.totalAmount ?? 0) - total) >= 0.005 && total > 0) {
+        try {
+          await db.update(rentInvoices).set({ totalAmount: total }).where(eq(rentInvoices.id, id));
+          const { upsertActiveInvoiceRounding } = await import("./invoice-rounding-persist");
+          await upsertActiveInvoiceRounding({
+            invoiceId: id,
+            invoiceModule: "M-03-Rent",
+            invoiceNo: inv.invoiceNo,
+            rounding: payable,
+            createdBy: req.user?.id ?? "system",
+          });
+        } catch (e) {
+          console.warn("[ledger-payment-context] payable heal failed:", e);
+        }
+      }
       const outstandingRent = Math.max(0, Math.round((total - paid) * 100) / 100);
+      try {
+        const { syncM03RentInterestAccrual } = await import("./cron-m03-rent-arrears-interest");
+        await syncM03RentInterestAccrual({ invoiceIds: [id] });
+      } catch (e) {
+        console.warn("[ledger-payment-context] interest sync failed:", e);
+      }
       const interestRows = await db
         .select()
         .from(rentDepositLedger)
@@ -381,13 +410,13 @@ export function registerRentIomsRoutes(app: Express) {
       for (const row of interestRows) {
         if (String(row.interestPaymentStatus ?? "").trim() === "Paid") continue;
         const debit = Number(row.debit ?? 0);
-        if (debit <= 0.005) continue;
-        outstandingInterest += debit;
-        unpaidInterestLedgerEntryIds.push(row.id);
+        const credit = Number(row.credit ?? 0);
+        outstandingInterest += debit - credit;
+        if (debit > 0.005 || credit > 0.005) unpaidInterestLedgerEntryIds.push(row.id);
       }
       outstandingInterest = Math.round(outstandingInterest * 100) / 100;
       const { roundInterestToNearestRupee } = await import("./rent-interest");
-      outstandingInterest = roundInterestToNearestRupee(outstandingInterest);
+      outstandingInterest = roundInterestToNearestRupee(Math.max(0, outstandingInterest));
       res.json({
         invoiceId: id,
         invoiceNo: inv.invoiceNo ?? null,
@@ -1624,7 +1653,16 @@ export function registerRentIomsRoutes(app: Express) {
 
       const paidMap = await sumPaidM03ByInvoiceIds([inv.id]);
       const paidSoFar = paidMap.get(inv.id) ?? 0;
-      const invoiceTotal = Number(inv.totalAmount ?? 0);
+      const { m03InvoicePayableTotal: payableOf } = await import("@shared/m03-receipt-breakdown");
+      const invoiceTotal = payableOf(inv);
+      if (Math.abs(Number(inv.totalAmount ?? 0) - invoiceTotal) >= 0.005 && invoiceTotal > 0) {
+        try {
+          await db.update(rentInvoices).set({ totalAmount: invoiceTotal }).where(eq(rentInvoices.id, inv.id));
+          inv.totalAmount = invoiceTotal;
+        } catch (e) {
+          console.warn("[ledger-pay] payable heal failed:", e);
+        }
+      }
       const outstandingRent = Math.max(0, Math.round((invoiceTotal - paidSoFar) * 100) / 100);
 
       let rentAmt = body.rentAmount != null ? Number(body.rentAmount) : 0;
@@ -1651,11 +1689,11 @@ export function registerRentIomsRoutes(app: Express) {
           if (String(row.interestPaymentStatus ?? "").trim() === "Paid") {
             return sendApiError(res, 400, "LEDGER_INTEREST_PAID", "An interest line is already paid");
           }
-          interestAmt += Number(row.debit ?? 0);
+          interestAmt += Number(row.debit ?? 0) - Number(row.credit ?? 0);
         }
-        // Outstanding Dues collection: round interest up to the next whole rupee.
+        // Outstanding Dues collection: net unpaid accrual, rounded once to nearest whole rupee.
         const { roundInterestToNearestRupee } = await import("./rent-interest");
-        interestAmt = roundInterestToNearestRupee(Math.round(interestAmt * 100) / 100);
+        interestAmt = roundInterestToNearestRupee(Math.max(0, Math.round(interestAmt * 100) / 100));
       }
 
       if (mode === "rent_only") {
@@ -1690,13 +1728,23 @@ export function registerRentIomsRoutes(app: Express) {
       const payer = await resolveRentInvoiceCounterparty(inv);
       const createdBy = req.user?.id ?? "system";
 
+      const { m03InvoicePayableTotal: payableTotalFn } = await import("@shared/m03-receipt-breakdown");
+      const invoicePayableTotal = payableTotalFn(inv);
+      // Coerce client rent amount that still carries pre-round paise to invoice face total.
+      if (mode !== "interest_only" && Math.abs(rentAmt - Number(inv.totalAmount ?? 0)) < 0.02) {
+        rentAmt = invoicePayableTotal;
+      }
+      if (mode !== "interest_only" && Math.abs(rentAmt - invoicePayableTotal) < 0.02) {
+        rentAmt = invoicePayableTotal;
+      }
+
       const splitGstForRentPay = (rentPay: number) =>
         splitM03RentPaymentGst({
           rentPay,
           invoiceRentAmount: Number(inv.rentAmount ?? 0),
           invoiceCgst: Number(inv.cgst ?? 0),
           invoiceSgst: Number(inv.sgst ?? 0),
-          invoiceTotalAmount: Number(inv.totalAmount ?? 0),
+          invoiceTotalAmount: invoicePayableTotal,
         });
 
       let created: { id: string; receiptNo: string };
@@ -1726,6 +1774,7 @@ export function registerRentIomsRoutes(app: Express) {
       } else if (mode === "rent_only") {
         const revenueHead = inv.isGovtEntity ? "GSTInvoice" : "Rent";
         const parts = splitGstForRentPay(rentAmt);
+        const rentFace = Math.round((parts.amount + parts.cgst + parts.sgst + parts.roundingAmount) * 100) / 100;
         created = await createIomsReceipt({
           req,
           yardId: inv.yardId,
@@ -1740,21 +1789,27 @@ export function registerRentIomsRoutes(app: Express) {
           sourceModule: "M-03",
           sourceRecordId: inv.id,
           unifiedEntityId: payer.unifiedEntityId,
+          m03BreakdownJson: stringifyM03ReceiptBreakdown({
+            rentAmount: rentFace,
+            roundingAmount: parts.roundingAmount,
+          }),
+          totalAmountOverride: rentFace,
           createdBy,
           ...counterExtras,
         });
       } else {
         const revenueHead = inv.isGovtEntity ? "GSTInvoice" : "Rent";
         const parts = splitGstForRentPay(rentAmt);
-        const totalIn = Math.round((rentAmt + interestAmt) * 100) / 100;
-        const baseParts = Math.round((parts.amount + parts.cgst + parts.sgst) * 100) / 100;
-        if (Math.abs(baseParts - rentAmt) > 0.05) {
+        const rentFace = Math.round((parts.amount + parts.cgst + parts.sgst + parts.roundingAmount) * 100) / 100;
+        const totalIn = Math.round((rentFace + interestAmt) * 100) / 100;
+        if (Math.abs(rentFace - rentAmt) > 0.05) {
           return sendApiError(res, 500, "LEDGER_SPLIT", "Internal: GST split does not match rent amount");
         }
         const brJson = stringifyM03ReceiptBreakdown({
-          rentAmount: rentAmt,
+          rentAmount: rentFace,
           interestAmount: interestAmt,
           interestLedgerEntryIds,
+          roundingAmount: parts.roundingAmount,
         });
         created = await createIomsReceipt({
           req,

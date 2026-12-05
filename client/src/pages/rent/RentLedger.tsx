@@ -266,9 +266,9 @@ export default function RentLedger() {
       const raw = unpaidInterestForInvoice
         .filter((r) => payDialog.selectedInterestIds.includes(r.id))
         .reduce((s, r) => s + Number(r.debit ?? 0), 0);
-      // Match Outstanding Dues / server: round interest up to whole rupees.
+      // Match Outstanding Dues / server: round interest once to nearest whole rupee.
       const rounded = Math.round(raw * 100) / 100;
-      return rounded > 0 ? Math.ceil(rounded - 1e-9) : 0;
+      return rounded > 0 ? Math.round(rounded + 1e-9) : 0;
     }
     return Number(rentAmountInput) || 0;
   }, [payDialog, payMode, rentAmountInput, unpaidInterestForInvoice]);

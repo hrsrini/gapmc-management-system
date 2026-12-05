@@ -1,10 +1,12 @@
 /**
  * Delayed rent interest (GAPLMB):
  * Simple interest at configured % p.a. (default 15%), on monthly rent R,
- * using slab months N (0 / 0.5 / 1), then round the total once **up** to a whole rupee.
+ * using slab months N (0 / 0.5 / 1), then round the total once to the nearest whole rupee
+ * (0.50 and above up; below 0.50 down). Do not round month-by-month.
  *
- * Interest = CEIL(R × rate × N / 1200)
+ * Interest = ROUND(R × rate × N / 1200, 0)
  * Due date = 10th of the month after the rent period month.
+ * Grace: payment on or before the 10th of any month adds no interest for that month.
  */
 
 const DEFAULT_RATE_PERCENT = 15;
@@ -126,12 +128,13 @@ export function computeDelayedRentInterestMonthsN(
 }
 
 /**
- * Round interest **up** to a whole rupee for accrual and Outstanding Dues collection.
- * Any positive paise fraction is collected as the next whole rupee (e.g. 166.84 → 167).
+ * Round total interest once to the nearest whole rupee (half-up):
+ * fractional part ≥ 0.50 → up; below 0.50 → down (e.g. 63.4375 → 63, 1522.5 → 1523).
  */
 export function roundInterestToNearestRupee(amount: number): number {
   if (!Number.isFinite(amount) || amount <= 0) return 0;
-  return Math.ceil(amount - 1e-9);
+  // Stabilize float noise so exact .5 values still half-up (Math.round).
+  return Math.round(amount + 1e-9);
 }
 
 export type DelayedRentInterestResult = {
@@ -145,8 +148,8 @@ export type DelayedRentInterestResult = {
 };
 
 /**
- * Delayed rent interest: add slab months first, round the total once up to a whole rupee.
- * Compact form: CEIL(R × rate × N / 1200).
+ * Delayed rent interest: add slab months first, round the total once to nearest whole rupee.
+ * Compact form: ROUND(R × rate × N / 1200, 0).
  */
 export function computeDelayedRentInterest(params: {
   rentAmount: number;

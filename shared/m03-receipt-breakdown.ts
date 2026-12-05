@@ -1,3 +1,6 @@
+import { rentInvoicePayableWithRounding } from "./rent-invoice-gst";
+import { roundInr2 } from "./invoice-rounding";
+
 /**
  * M-03 IOMS receipt JSON in `ioms_receipts.m03_breakdown_json`:
  * splits rent (invoice) vs arrears interest for combined payments and links settled interest ledger rows.
@@ -9,6 +12,8 @@ export type M03ReceiptBreakdownV1 = {
   interestAmount?: number;
   /** `rent_deposit_ledger.id` rows with entry_type Interest being settled by this receipt. */
   interestLedgerEntryIds?: string[];
+  /** Invoice Rounding Off line (nearest-rupee), signed; 0 when none. */
+  roundingAmount?: number;
 };
 
 export function parseM03ReceiptBreakdown(json: string | null | undefined): M03ReceiptBreakdownV1 | null {
@@ -19,6 +24,7 @@ export function parseM03ReceiptBreakdown(json: string | null | undefined): M03Re
     const x = o as Record<string, unknown>;
     const rentAmount = x.rentAmount != null ? Number(x.rentAmount) : undefined;
     const interestAmount = x.interestAmount != null ? Number(x.interestAmount) : undefined;
+    const roundingAmount = x.roundingAmount != null ? Number(x.roundingAmount) : undefined;
     const idsRaw = x.interestLedgerEntryIds;
     const interestLedgerEntryIds = Array.isArray(idsRaw)
       ? idsRaw.map((id) => String(id ?? "").trim()).filter(Boolean)
@@ -26,6 +32,7 @@ export function parseM03ReceiptBreakdown(json: string | null | undefined): M03Re
     return {
       rentAmount: Number.isFinite(rentAmount) ? rentAmount : undefined,
       interestAmount: Number.isFinite(interestAmount) ? interestAmount : undefined,
+      roundingAmount: Number.isFinite(roundingAmount) ? roundingAmount : undefined,
       interestLedgerEntryIds,
     };
   } catch {
@@ -94,23 +101,66 @@ export function resolveM03ReceiptGstAmounts(
   });
 }
 
-/** Split a rent payment (invoice outstanding portion) into taxable rent + CGST + SGST per invoice ratios. */
+/**
+ * Split a rent payment into taxable rent + CGST + SGST (+ Rounding Off when paying the
+ * invoice face total). Payable total matches the printed invoice (nearest whole rupee).
+ */
 export function splitM03RentPaymentGst(args: {
   rentPay: number;
   invoiceRentAmount: number;
   invoiceCgst: number;
   invoiceSgst: number;
   invoiceTotalAmount: number;
-}): { amount: number; cgst: number; sgst: number } {
-  const rentPay = Math.round(Number(args.rentPay) * 100) / 100;
-  const invTotal = Number(args.invoiceTotalAmount) || 1;
+}): { amount: number; cgst: number; sgst: number; roundingAmount: number; payableTotal: number } {
+  const payable = rentInvoicePayableWithRounding(
+    Number(args.invoiceRentAmount ?? 0),
+    0,
+    Number(args.invoiceCgst ?? 0),
+    Number(args.invoiceSgst ?? 0),
+  );
+  let rentPay = roundInr2(Number(args.rentPay));
+  // Coerce pre-round totals (e.g. 14797.20) to the invoice printed payable (14797).
+  if (Math.abs(rentPay - payable.originalAmount) < 0.02) {
+    rentPay = payable.finalAmount;
+  }
+  if (Math.abs(rentPay - payable.finalAmount) < 0.02) {
+    return {
+      amount: roundInr2(args.invoiceRentAmount),
+      cgst: roundInr2(args.invoiceCgst),
+      sgst: roundInr2(args.invoiceSgst),
+      roundingAmount: payable.roundingAmount,
+      payableTotal: payable.finalAmount,
+    };
+  }
+
+  const invTotal =
+    payable.finalAmount > 0.005
+      ? payable.finalAmount
+      : Number(args.invoiceTotalAmount) > 0.005
+        ? Number(args.invoiceTotalAmount)
+        : 1;
   const f = rentPay / invTotal;
-  let amount = Math.round(Number(args.invoiceRentAmount) * f * 100) / 100;
-  let cgst = Math.round(Number(args.invoiceCgst) * f * 100) / 100;
-  let sgst = Math.round(Number(args.invoiceSgst) * f * 100) / 100;
-  const drift = Math.round((rentPay - (amount + cgst + sgst)) * 100) / 100;
-  amount = Math.round((amount + drift) * 100) / 100;
-  return { amount, cgst, sgst };
+  let amount = roundInr2(Number(args.invoiceRentAmount) * f);
+  let cgst = roundInr2(Number(args.invoiceCgst) * f);
+  let sgst = roundInr2(Number(args.invoiceSgst) * f);
+  const roundingAmount = roundInr2(payable.roundingAmount * f);
+  const drift = roundInr2(rentPay - (amount + cgst + sgst + roundingAmount));
+  amount = roundInr2(amount + drift);
+  return { amount, cgst, sgst, roundingAmount, payableTotal: rentPay };
+}
+
+/** Canonical printed/payable invoice total (nearest ₹), from rent + tax components. */
+export function m03InvoicePayableTotal(inv: {
+  rentAmount?: number | null;
+  cgst?: number | null;
+  sgst?: number | null;
+}): number {
+  return rentInvoicePayableWithRounding(
+    Number(inv.rentAmount ?? 0),
+    0,
+    Number(inv.cgst ?? 0),
+    Number(inv.sgst ?? 0),
+  ).finalAmount;
 }
 
 /** Amount from this receipt that reduces rent **invoice** outstanding (not arrears interest). */

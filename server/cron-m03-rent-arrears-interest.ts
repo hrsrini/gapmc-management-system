@@ -3,7 +3,7 @@
  * - Marks Approved invoices as Overdue when past due (10th of month after period) and still outstanding.
  * - Posts incremental Interest debits: cumulative slab interest(as-of today) minus prior Interest debits.
  * - If prior (e.g. daily) accruals exceed the slab total, posts a correcting Interest credit.
- * - Interest = ROUND(R × rate × N / 1200, 0) on rent amount R (GAPLMB slabs; see rent-interest.ts).
+ * - Interest = ROUND(R × rate × N / 1200, 0) half-up nearest ₹ on rent R (GAPLMB slabs + grace through 10th every month; see rent-interest.ts).
  */
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { InferSelectModel } from "drizzle-orm";
@@ -53,23 +53,140 @@ function interestPrincipal(inv: RentInvoiceRow, outstanding: number): number {
   return 0;
 }
 
-export async function runM03RentArrearsInterest(): Promise<{
+async function accrueOneInvoice(opts: {
+  inv: RentInvoiceRow;
+  asOfDate: string;
+  rate: number;
+}): Promise<{ markedOverdue: boolean; delta: number; skipped: boolean }> {
+  const { inv, asOfDate, rate } = opts;
+  const due = rentInterestDueDateIso(inv.periodMonth);
+  if (!due || due >= asOfDate) {
+    return { markedOverdue: false, delta: 0, skipped: true };
+  }
+
+  const paid = await sumPaidOrReconciledOnInvoice(inv.id);
+  const outstanding = Number(inv.totalAmount ?? 0) - paid;
+  if (outstanding <= 0.01) {
+    return { markedOverdue: false, delta: 0, skipped: true };
+  }
+
+  let markedOverdue = false;
+  if (inv.status === "Approved") {
+    await db.update(rentInvoices).set({ status: "Overdue" }).where(eq(rentInvoices.id, inv.id));
+    markedOverdue = true;
+    writeAuditLogSystem({
+      module: "Rent/Tax",
+      action: "RentInvoiceMarkedOverdue",
+      recordId: inv.id,
+      afterValue: { asOfDate, periodMonth: inv.periodMonth, dueDateIso: due, outstanding },
+    }).catch((e) => console.error("Audit log failed:", e));
+  }
+
+  const principal = interestPrincipal(inv, outstanding);
+  if (principal <= 0 || rate <= 0) {
+    return { markedOverdue, delta: 0, skipped: true };
+  }
+
+  const computed = computeDelayedRentInterest({
+    rentAmount: principal,
+    periodMonth: String(inv.periodMonth),
+    asOfDateIso: asOfDate,
+    percentPerAnnum: rate,
+  });
+  const cumulativeInterest = computed.interestRounded;
+
+  const already = Math.round(Number(await sumInterestPostedForInvoice(inv.id)) * 100) / 100;
+  const delta = Math.round((cumulativeInterest - already) * 100) / 100;
+  if (Math.abs(delta) < 0.01) {
+    return { markedOverdue, delta: 0, skipped: true };
+  }
+
+  const prev = await latestRentDepositLedgerRowForInvoice(inv);
+  const prevBal = prev != null ? Number(prev.balance ?? 0) : 0;
+  const balance = Math.round((prevBal + delta) * 100) / 100;
+  const id = nanoid();
+  const intScope = rentInvoiceLedgerScope(inv);
+
+  const isCorrection = delta < 0;
+  const debit = isCorrection ? 0 : delta;
+  const credit = isCorrection ? Math.round((-delta) * 100) / 100 : 0;
+  await db.insert(rentDepositLedger).values({
+    id,
+    tenantLicenceId: intScope.ledgerTenantLicenceId,
+    unifiedEntityId: intScope.unifiedEntityId,
+    assetId: inv.assetId,
+    entryDate: asOfDate,
+    entryType: "Interest",
+    debit,
+    credit,
+    balance,
+    invoiceId: inv.id,
+    receiptId: null,
+    interestPaymentStatus: "Unpaid",
+    settledReceiptId: null,
+  });
+
+  writeAuditLogSystem({
+    module: "Rent/Tax",
+    action: isCorrection ? "RentArrearsInterestCorrected" : "RentArrearsInterestAccrued",
+    recordId: id,
+    afterValue: {
+      asOfDate,
+      invoiceId: inv.id,
+      tenantLicenceId: inv.tenantLicenceId,
+      assetId: inv.assetId,
+      dueDateIso: due,
+      principal,
+      ratePercentPerAnnum: rate,
+      nMonths: computed.nMonths,
+      interestExact: computed.interestExact,
+      interestRounded: cumulativeInterest,
+      delta,
+      already,
+      cumulativeAfter: already + delta,
+      balance,
+      correction: isCorrection,
+    },
+  }).catch((e) => console.error("Audit log failed:", e));
+
+  return { markedOverdue, delta, skipped: false };
+}
+
+/**
+ * Align ledger Interest accruals to the GAPLMB slab formula as of `asOfDate`
+ * (default: today local). Safe to call from Outstanding Dues so grace days
+ * (1st–10th) reduce interest without waiting for a manual "Run arrears" click.
+ */
+export async function syncM03RentInterestAccrual(opts?: {
+  asOfDate?: string;
+  invoiceIds?: string[];
+}): Promise<{
   asOfDate: string;
   markedOverdue: number;
   interestPosted: number;
   interestRows: number;
   skipped: number;
 }> {
-  const asOfDate = todayIsoLocal();
+  const asOfDate = opts?.asOfDate?.trim() || todayIsoLocal();
   const cfg = await getMergedSystemConfig();
   const rateRaw = parseSystemConfigNumber(cfg, "rent_arrears_interest_percent_per_annum");
   const rate = rateRaw > 0 ? rateRaw : 15;
 
-  // Do not accrue on Reversed/Cancelled — only live receivables.
-  const candidates = await db
-    .select()
-    .from(rentInvoices)
-    .where(inArray(rentInvoices.status, ["Approved", "Overdue"]));
+  const candidates =
+    opts?.invoiceIds && opts.invoiceIds.length > 0
+      ? await db
+          .select()
+          .from(rentInvoices)
+          .where(
+            and(
+              inArray(rentInvoices.id, opts.invoiceIds),
+              inArray(rentInvoices.status, ["Approved", "Overdue"]),
+            ),
+          )
+      : await db
+          .select()
+          .from(rentInvoices)
+          .where(inArray(rentInvoices.status, ["Approved", "Overdue"]));
 
   let markedOverdue = 0;
   let interestPosted = 0;
@@ -77,101 +194,14 @@ export async function runM03RentArrearsInterest(): Promise<{
   let skipped = 0;
 
   for (const inv of candidates) {
-    const due = rentInterestDueDateIso(inv.periodMonth);
-    if (!due || due >= asOfDate) {
+    const r = await accrueOneInvoice({ inv, asOfDate, rate });
+    if (r.markedOverdue) markedOverdue += 1;
+    if (r.skipped) {
       skipped += 1;
       continue;
     }
-
-    const paid = await sumPaidOrReconciledOnInvoice(inv.id);
-    const outstanding = Number(inv.totalAmount ?? 0) - paid;
-    if (outstanding <= 0.01) {
-      skipped += 1;
-      continue;
-    }
-
-    if (inv.status === "Approved") {
-      await db.update(rentInvoices).set({ status: "Overdue" }).where(eq(rentInvoices.id, inv.id));
-      markedOverdue += 1;
-      writeAuditLogSystem({
-        module: "Rent/Tax",
-        action: "RentInvoiceMarkedOverdue",
-        recordId: inv.id,
-        afterValue: { asOfDate, periodMonth: inv.periodMonth, dueDateIso: due, outstanding },
-      }).catch((e) => console.error("Audit log failed:", e));
-    }
-
-    const principal = interestPrincipal(inv, outstanding);
-    if (principal <= 0 || rate <= 0) {
-      skipped += 1;
-      continue;
-    }
-
-    const computed = computeDelayedRentInterest({
-      rentAmount: principal,
-      periodMonth: String(inv.periodMonth),
-      asOfDateIso: asOfDate,
-      percentPerAnnum: rate,
-    });
-    const cumulativeInterest = computed.interestRounded;
-
-    const already = Math.round(Number(await sumInterestPostedForInvoice(inv.id)) * 100) / 100;
-    const delta = Math.round((cumulativeInterest - already) * 100) / 100;
-    if (Math.abs(delta) < 0.01) {
-      skipped += 1;
-      continue;
-    }
-
-    const prev = await latestRentDepositLedgerRowForInvoice(inv);
-    const prevBal = prev != null ? Number(prev.balance ?? 0) : 0;
-    const balance = Math.round((prevBal + delta) * 100) / 100;
-    const id = nanoid();
-    const intScope = rentInvoiceLedgerScope(inv);
-
-    const isCorrection = delta < 0;
-    const debit = isCorrection ? 0 : delta;
-    const credit = isCorrection ? Math.round((-delta) * 100) / 100 : 0;
-    await db.insert(rentDepositLedger).values({
-      id,
-      tenantLicenceId: intScope.ledgerTenantLicenceId,
-      unifiedEntityId: intScope.unifiedEntityId,
-      assetId: inv.assetId,
-      entryDate: asOfDate,
-      entryType: "Interest",
-      debit,
-      credit,
-      balance,
-      invoiceId: inv.id,
-      receiptId: null,
-      interestPaymentStatus: "Unpaid",
-      settledReceiptId: null,
-    });
-
-    interestPosted = Math.round((interestPosted + delta) * 100) / 100;
+    interestPosted = Math.round((interestPosted + r.delta) * 100) / 100;
     interestRows += 1;
-
-    writeAuditLogSystem({
-      module: "Rent/Tax",
-      action: isCorrection ? "RentArrearsInterestCorrected" : "RentArrearsInterestAccrued",
-      recordId: id,
-      afterValue: {
-        asOfDate,
-        invoiceId: inv.id,
-        tenantLicenceId: inv.tenantLicenceId,
-        assetId: inv.assetId,
-        dueDateIso: due,
-        principal,
-        ratePercentPerAnnum: rate,
-        nMonths: computed.nMonths,
-        interestExact: computed.interestExact,
-        interestRounded: cumulativeInterest,
-        delta,
-        already,
-        cumulativeAfter: already + delta,
-        balance,
-        correction: isCorrection,
-      },
-    }).catch((e) => console.error("Audit log failed:", e));
   }
 
   return {
@@ -181,4 +211,14 @@ export async function runM03RentArrearsInterest(): Promise<{
     interestRows,
     skipped,
   };
+}
+
+export async function runM03RentArrearsInterest(): Promise<{
+  asOfDate: string;
+  markedOverdue: number;
+  interestPosted: number;
+  interestRows: number;
+  skipped: number;
+}> {
+  return syncM03RentInterestAccrual();
 }

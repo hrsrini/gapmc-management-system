@@ -246,12 +246,19 @@ export default function OutstandingDues() {
         rows.push({ label: "Rent", amount: parts.amount });
         if (parts.cgst > 0.005) rows.push({ label: "CGST", amount: parts.cgst });
         if (parts.sgst > 0.005) rows.push({ label: "SGST", amount: parts.sgst });
+        if (Math.abs(parts.roundingAmount) >= 0.005) {
+          rows.push({ label: "Rounding Off", amount: parts.roundingAmount });
+        }
       } else {
         rows.push({ label: "Rent", amount: rentPay });
       }
     }
     if (interestPay > 0.005) {
-      rows.push({ label: "Interest on Rent", amount: interestPay, note: "Rounded up to whole rupees" });
+      rows.push({
+        label: "Interest on Rent",
+        amount: interestPay,
+        note: "Rounded once to nearest whole rupee (grace through 10th every month)",
+      });
     }
     return rows;
   }, [payKind, rentPayTotal, rentPayMode, rentAmountInput, interestDueForDialog, payInvoice]);
