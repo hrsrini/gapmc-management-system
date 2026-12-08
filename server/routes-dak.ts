@@ -1,17 +1,23 @@
 /**
  * IOMS M-09: Correspondence Management (Dak) API routes.
  * Tables: dak_inward, dak_outward, dak_action_log, dak_escalations.
- * Yard-scoped when yardId is set: list/get/create/update filter by req.scopedLocationIds; null yardId = visible to all.
+ *
+ * Location mapping (yardId):
+ * - Inward: Receiving Location
+ * - Outward: Dispatching Location
+ * Non-admin: stamped from Active Login Location; lists filter by that location (not by creator).
+ * Admin: may choose any location on save; may view all locations (optional ?yardId= filter).
  */
 import type { Express, NextFunction, Request, Response } from "express";
 import multer from "multer";
-import { eq, desc, and, inArray, or, isNull, isNotNull, lte, ne, sql } from "drizzle-orm";
+import { eq, desc, and, inArray, isNotNull, lte, ne, sql, type SQL } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { db } from "./db";
 import { dakInward, dakOutward, dakActionLog, dakEscalations, employees } from "@shared/db-schema";
 import { nanoid } from "nanoid";
 import { sendApiError } from "./api-errors";
 import { writeAuditLog } from "./audit";
-import { generateNextDakDiaryNo, generateNextTapalRef } from "./dak-diary-sequence";
+import { generateNextTapalRef } from "./dak-diary-sequence";
 import { routeParamString } from "./route-params";
 import {
   contentTypeForVoucherAttachment,
@@ -46,10 +52,96 @@ function multerDakAttachments(req: Request, res: Response, next: NextFunction): 
   });
 }
 
+function isDakAdmin(req: Express.Request): boolean {
+  return Boolean(req.user?.isAdmin);
+}
+
+function getDakScopedIds(req: Express.Request): string[] {
+  const scoped = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
+  return Array.isArray(scoped) ? scoped.filter((id) => Boolean(id && String(id).trim())) : [];
+}
+
+/**
+ * Access by Receiving/Dispatching location — not by who created the record.
+ * Admin: all locations. Non-admin: Active Login scope only; null yardId is out of scope.
+ */
 function dakYardInScope(req: Express.Request, yardId: string | null): boolean {
-  if (yardId == null) return true;
-  const scopedIds = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
-  return !scopedIds || scopedIds.length === 0 || scopedIds.includes(yardId);
+  if (isDakAdmin(req)) return true;
+  if (yardId == null || !String(yardId).trim()) return false;
+  const scopedIds = getDakScopedIds(req);
+  if (scopedIds.length === 0) return false;
+  return scopedIds.includes(String(yardId).trim());
+}
+
+/** List/report yard filter. Optional filterYardId further narrows (Admin location picker). */
+function dakLocationListCondition(
+  req: Express.Request,
+  yardIdColumn: AnyPgColumn,
+  filterYardId?: string | null,
+): SQL | undefined {
+  const filter = filterYardId != null && String(filterYardId).trim() ? String(filterYardId).trim() : null;
+  if (isDakAdmin(req)) {
+    return filter ? eq(yardIdColumn, filter) : undefined;
+  }
+  const scopedIds = getDakScopedIds(req);
+  if (scopedIds.length === 0) return sql`false`;
+  if (filter) {
+    if (!scopedIds.includes(filter)) return sql`false`;
+    return eq(yardIdColumn, filter);
+  }
+  return inArray(yardIdColumn, scopedIds);
+}
+
+type ResolveDakLocationResult =
+  | { ok: true; yardId: string }
+  | { ok: false; status: number; code: string; message: string };
+
+/**
+ * Resolve Receiving (inward) / Dispatching (outward) location for create/update.
+ * Non-admin: Active Login Location. Admin: required body.yardId (dropdown).
+ */
+function resolveDakLocationYardId(
+  req: Express.Request,
+  bodyYardId: unknown,
+  opts?: { existingYardId?: string | null },
+): ResolveDakLocationResult {
+  if (isDakAdmin(req)) {
+    const fromBody =
+      bodyYardId != null && String(bodyYardId).trim() ? String(bodyYardId).trim() : null;
+    const yardId = fromBody ?? (opts?.existingYardId != null ? String(opts.existingYardId).trim() || null : null);
+    if (!yardId) {
+      return {
+        ok: false,
+        status: 400,
+        code: "DAK_LOCATION_REQUIRED",
+        message: "Select Receiving Location (Inward) or Dispatching Location (Outward).",
+      };
+    }
+    return { ok: true, yardId };
+  }
+
+  const active = String(
+    req.user?.activeLoginLocationId ??
+      (req.session as { activeLoginLocationId?: string } | undefined)?.activeLoginLocationId ??
+      "",
+  ).trim();
+  if (!active) {
+    return {
+      ok: false,
+      status: 400,
+      code: "DAK_LOCATION_REQUIRED",
+      message: "Active Login Location is required to save Tapal records.",
+    };
+  }
+  // On update: keep Receiving/Dispatching location if the user can still access that record.
+  const existing =
+    opts?.existingYardId != null && String(opts.existingYardId).trim()
+      ? String(opts.existingYardId).trim()
+      : "";
+  if (existing && dakYardInScope(req, existing)) {
+    return { ok: true, yardId: existing };
+  }
+  return { ok: true, yardId: active };
 }
 
 function todayUtcYmd(): string {
@@ -66,12 +158,9 @@ export function registerDakRoutes(app: Express) {
       const subjectQ = (req.query.subject as string | undefined)?.trim();
       const assignedToMe =
         req.query.assignedToMe === "1" || String(req.query.assignedToMe ?? "").toLowerCase() === "true";
-      const scopedIds = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       const conditions = [];
-      if (scopedIds && scopedIds.length > 0) {
-        conditions.push(or(isNull(dakInward.yardId), inArray(dakInward.yardId, scopedIds)));
-      }
-      if (yardId) conditions.push(eq(dakInward.yardId, yardId));
+      const locScope = dakLocationListCondition(req, dakInward.yardId, yardId);
+      if (locScope) conditions.push(locScope);
       if (status) conditions.push(eq(dakInward.status, status));
       if (subjectQ) {
         conditions.push(sql`position(lower(${subjectQ}) in lower(${dakInward.subject})) > 0`);
@@ -129,7 +218,7 @@ export function registerDakRoutes(app: Express) {
       const modeRaw = String(req.query.mode ?? "date").trim().toLowerCase();
       const mode = modeRaw === "range" ? "range" : "date";
       const format = String(req.query.format ?? "json").trim().toLowerCase();
-      const scopedIds = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
+      const filterYardId = req.query.yardId != null ? String(req.query.yardId) : undefined;
       const {
         buildDakInwardRegisterReport,
         buildDakInwardRegisterAoa,
@@ -144,7 +233,9 @@ export function registerDakRoutes(app: Express) {
           fromDate: req.query.fromDate != null ? String(req.query.fromDate) : undefined,
           toDate: req.query.toDate != null ? String(req.query.toDate) : undefined,
           subject: req.query.subject != null ? String(req.query.subject) : undefined,
-          scopedLocationIds: scopedIds,
+          yardId: filterYardId,
+          scopedLocationIds: isDakAdmin(req) ? undefined : getDakScopedIds(req),
+          adminUnrestricted: isDakAdmin(req),
         });
       } catch (err) {
         return sendApiError(
@@ -196,12 +287,9 @@ export function registerDakRoutes(app: Express) {
   app.get("/api/ioms/dak/inward/subject-summary", async (req, res) => {
     try {
       const yardId = req.query.yardId as string | undefined;
-      const scopedIds = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       const conditions = [];
-      if (scopedIds && scopedIds.length > 0) {
-        conditions.push(or(isNull(dakInward.yardId), inArray(dakInward.yardId, scopedIds)));
-      }
-      if (yardId) conditions.push(eq(dakInward.yardId, yardId));
+      const locScope = dakLocationListCondition(req, dakInward.yardId, yardId);
+      if (locScope) conditions.push(locScope);
       const base = db.select({ subject: dakInward.subject }).from(dakInward);
       const rows = conditions.length > 0 ? await base.where(and(...conditions)) : await base;
       const map = new Map<string, { sampleSubject: string; count: number }>();
@@ -230,16 +318,13 @@ export function registerDakRoutes(app: Express) {
   app.get("/api/ioms/dak/inward/sla-overdue", async (req, res) => {
     try {
       const asOf = todayUtcYmd();
-      const scopedIds = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       const conditions = [
         isNotNull(dakInward.deadline),
         lte(dakInward.deadline, asOf),
         ne(dakInward.status, "Closed"),
       ];
-      if (scopedIds && scopedIds.length > 0) {
-        const yardScope = or(isNull(dakInward.yardId), inArray(dakInward.yardId, scopedIds));
-        if (yardScope) conditions.push(yardScope);
-      }
+      const locScope = dakLocationListCondition(req, dakInward.yardId);
+      if (locScope) conditions.push(locScope);
       const rows = await db
         .select()
         .from(dakInward)
@@ -370,8 +455,9 @@ export function registerDakRoutes(app: Express) {
   app.post("/api/ioms/dak/inward", async (req, res) => {
     try {
       const body = req.body;
-      const yardId = body.yardId != null ? String(body.yardId) : null;
-      if (yardId != null && !dakYardInScope(req, yardId)) return sendApiError(res, 403, "DAK_YARD_ACCESS_DENIED", "You do not have access to this yard");
+      const resolved = resolveDakLocationYardId(req, body.yardId);
+      if (!resolved.ok) return sendApiError(res, resolved.status, resolved.code, resolved.message);
+      const yardId = resolved.yardId;
       const receivedDateRaw = String(body.receivedDate ?? "").trim().slice(0, 10) || new Date().toISOString().slice(0, 10);
       const manualDiary = body.diaryNo != null ? String(body.diaryNo).trim() : "";
       let diaryNo: string | null = manualDiary || null;
@@ -386,7 +472,7 @@ export function registerDakRoutes(app: Express) {
           : null;
       await db.insert(dakInward).values({
         id,
-        yardId: yardId || null,
+        yardId,
         receivedDate: receivedDateRaw,
         fromParty: String(body.fromParty ?? ""),
         subject: String(body.subject ?? ""),
@@ -422,11 +508,12 @@ export function registerDakRoutes(app: Express) {
       if (!existing) return sendApiError(res, 404, "DAK_INWARD_NOT_FOUND", "Inward not found");
       if (!dakYardInScope(req, existing.yardId)) return sendApiError(res, 404, "DAK_INWARD_NOT_FOUND", "Inward not found");
       const body = req.body;
-      const newYardId = body.yardId !== undefined ? (body.yardId == null ? null : String(body.yardId)) : existing.yardId;
-      if (body.yardId !== undefined && newYardId != null && !dakYardInScope(req, newYardId)) return sendApiError(res, 403, "DAK_YARD_ACCESS_DENIED", "You do not have access to this yard");
-      const updates: Record<string, unknown> = {};
+      const resolved = resolveDakLocationYardId(req, body.yardId !== undefined ? body.yardId : existing.yardId, {
+        existingYardId: existing.yardId,
+      });
+      if (!resolved.ok) return sendApiError(res, resolved.status, resolved.code, resolved.message);
+      const updates: Record<string, unknown> = { yardId: resolved.yardId };
       [
-        "yardId",
         "diaryNo",
         "receivedDate",
         "fromParty",
@@ -500,12 +587,9 @@ export function registerDakRoutes(app: Express) {
   app.get("/api/ioms/dak/outward", async (req, res) => {
     try {
       const yardId = req.query.yardId as string | undefined;
-      const scopedIds = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
       const conditions = [];
-      if (scopedIds && scopedIds.length > 0) {
-        conditions.push(or(isNull(dakOutward.yardId), inArray(dakOutward.yardId, scopedIds)));
-      }
-      if (yardId) conditions.push(eq(dakOutward.yardId, yardId));
+      const locScope = dakLocationListCondition(req, dakOutward.yardId, yardId);
+      if (locScope) conditions.push(locScope);
       const base = db.select().from(dakOutward).orderBy(desc(dakOutward.despatchDate));
       const list = conditions.length > 0 ? await base.where(and(...conditions)) : await base;
       res.json(list);
@@ -524,7 +608,7 @@ export function registerDakRoutes(app: Express) {
       const modeRaw = String(req.query.mode ?? "date").trim().toLowerCase();
       const mode = modeRaw === "range" ? "range" : "date";
       const format = String(req.query.format ?? "json").trim().toLowerCase();
-      const scopedIds = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
+      const filterYardId = req.query.yardId != null ? String(req.query.yardId) : undefined;
       const {
         buildDakOutwardRegisterReport,
         buildDakOutwardRegisterAoa,
@@ -539,7 +623,9 @@ export function registerDakRoutes(app: Express) {
           fromDate: req.query.fromDate != null ? String(req.query.fromDate) : undefined,
           toDate: req.query.toDate != null ? String(req.query.toDate) : undefined,
           subject: req.query.subject != null ? String(req.query.subject) : undefined,
-          scopedLocationIds: scopedIds,
+          yardId: filterYardId,
+          scopedLocationIds: isDakAdmin(req) ? undefined : getDakScopedIds(req),
+          adminUnrestricted: isDakAdmin(req),
         });
       } catch (err) {
         return sendApiError(
@@ -587,8 +673,9 @@ export function registerDakRoutes(app: Express) {
   app.post("/api/ioms/dak/outward", async (req, res) => {
     try {
       const body = req.body;
-      const yardId = body.yardId != null ? String(body.yardId) : null;
-      if (yardId != null && !dakYardInScope(req, yardId)) return sendApiError(res, 403, "DAK_YARD_ACCESS_DENIED", "You do not have access to this yard");
+      const resolved = resolveDakLocationYardId(req, body.yardId);
+      if (!resolved.ok) return sendApiError(res, resolved.status, resolved.code, resolved.message);
+      const yardId = resolved.yardId;
       const despatchDateRaw = String(body.despatchDate ?? "").trim().slice(0, 10) || new Date().toISOString().slice(0, 10);
       const manualDespatch = body.despatchNo != null ? String(body.despatchNo).trim() : "";
       const despatchNo = manualDespatch || (await generateNextTapalRef({ kind: "OUT", yardId, date: despatchDateRaw }));
@@ -607,7 +694,7 @@ export function registerDakRoutes(app: Express) {
       const id = nanoid();
       await db.insert(dakOutward).values({
         id,
-        yardId: yardId || null,
+        yardId,
         despatchDate: despatchDateRaw,
         toParty,
         subject: String(body.subject ?? ""),
@@ -651,14 +738,12 @@ export function registerDakRoutes(app: Express) {
       if (!existing) return sendApiError(res, 404, "DAK_OUTWARD_NOT_FOUND", "Outward not found");
       if (!dakYardInScope(req, existing.yardId)) return sendApiError(res, 404, "DAK_OUTWARD_NOT_FOUND", "Outward not found");
       const body = req.body ?? {};
-      const newYardId =
-        body.yardId !== undefined ? (body.yardId == null || body.yardId === "" ? null : String(body.yardId)) : existing.yardId;
-      if (body.yardId !== undefined && newYardId != null && !dakYardInScope(req, newYardId)) {
-        return sendApiError(res, 403, "DAK_YARD_ACCESS_DENIED", "You do not have access to this yard");
-      }
+      const resolved = resolveDakLocationYardId(req, body.yardId !== undefined ? body.yardId : existing.yardId, {
+        existingYardId: existing.yardId,
+      });
+      if (!resolved.ok) return sendApiError(res, resolved.status, resolved.code, resolved.message);
       const { parseDakRecipients, joinRecipientNames, joinRecipientAddresses } = await import("@shared/dak-recipients");
-      const updates: Record<string, unknown> = {};
-      if (body.yardId !== undefined) updates.yardId = newYardId;
+      const updates: Record<string, unknown> = { yardId: resolved.yardId };
       if (body.despatchDate !== undefined) {
         updates.despatchDate = String(body.despatchDate ?? "").trim().slice(0, 10) || existing.despatchDate;
       }

@@ -14,6 +14,13 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { formatYmdToDisplay } from "@/lib/dateFormat";
 import { localCalendarYmd } from "@shared/premises-allocation";
 
@@ -59,13 +66,17 @@ async function downloadBlob(url: string, fallbackName: string) {
   URL.revokeObjectURL(objectUrl);
 }
 
+type YardOption = { id: string; name?: string | null; code?: string | null; type?: string | null };
+
 export default function DakInward() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const { toast } = useToast();
+  const isAdmin = Boolean(user?.isAdmin);
   const canCreate = can("M-09", "Create");
   const [searchParams, setSearchParams] = useSearchParams();
   const [subjectDraft, setSubjectDraft] = useState("");
   const [subjectApplied, setSubjectApplied] = useState("");
+  const [filterYardId, setFilterYardId] = useState("all");
 
   const [mode, setMode] = useState<"date" | "range">("date");
   const [onDate, setOnDate] = useState(() => localCalendarYmd());
@@ -73,6 +84,16 @@ export default function DakInward() {
   const [toDate, setToDate] = useState(() => localCalendarYmd());
   const [previewKey, setPreviewKey] = useState(1);
   const [exporting, setExporting] = useState<"pdf" | "xlsx" | null>(null);
+
+  const { data: yards = [] } = useQuery<YardOption[]>({
+    queryKey: ["/api/yards/for-correspondence"],
+    queryFn: async () => {
+      const res = await fetch("/api/yards/for-correspondence", { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load locations");
+      return res.json();
+    },
+    enabled: isAdmin,
+  });
 
   useEffect(() => {
     const s = searchParams.get("subject")?.trim() ?? "";
@@ -89,8 +110,9 @@ export default function DakInward() {
       params.set("toDate", toDate);
     }
     if (subjectApplied.trim()) params.set("subject", subjectApplied.trim());
+    if (isAdmin && filterYardId !== "all") params.set("yardId", filterYardId);
     return `/api/ioms/dak/inward/register-report?${params.toString()}`;
-  }, [previewKey, mode, onDate, fromDate, toDate, subjectApplied]);
+  }, [previewKey, mode, onDate, fromDate, toDate, subjectApplied, isAdmin, filterYardId]);
 
   const {
     data: report,
@@ -171,6 +193,7 @@ export default function DakInward() {
         params.set("toDate", toDate);
       }
       if (subjectApplied.trim()) params.set("subject", subjectApplied.trim());
+      if (isAdmin && filterYardId !== "all") params.set("yardId", filterYardId);
       await downloadBlob(
         `/api/ioms/dak/inward/register-report?${params.toString()}`,
         `Inward_Register.${format === "xlsx" ? "xlsx" : "pdf"}`,
@@ -236,6 +259,28 @@ export default function DakInward() {
                 </Button>
               </div>
             </div>
+            {isAdmin ? (
+              <div className="space-y-1 min-w-[220px]">
+                <Label>Receiving Location</Label>
+                <Select value={filterYardId} onValueChange={setFilterYardId}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="All locations" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All locations</SelectItem>
+                    {yards
+                      .slice()
+                      .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+                      .map((y) => (
+                        <SelectItem key={y.id} value={y.id}>
+                          {y.name ?? y.code ?? y.id}
+                          {y.type ? ` (${y.type})` : ""}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
             {mode === "date" ? (
               <div className="space-y-1">
                 <Label htmlFor="dak-on-date">Date</Label>

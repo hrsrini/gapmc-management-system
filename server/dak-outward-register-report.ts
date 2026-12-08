@@ -3,7 +3,7 @@
  * Layout mirrors Inward Register (A4). No Inward Ref / Status columns.
  */
 import PDFDocument from "pdfkit";
-import { and, desc, gte, lte, or, isNull, inArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, lte, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
 import { dakOutward } from "@shared/db-schema";
 
@@ -61,7 +61,11 @@ export async function buildDakOutwardRegisterReport(opts: {
   fromDate?: string;
   toDate?: string;
   subject?: string;
+  /** Optional Admin (or scoped) location filter — Dispatching Location. */
+  yardId?: string;
   scopedLocationIds?: string[];
+  /** When true (Admin), skip scoped filter unless yardId is set. */
+  adminUnrestricted?: boolean;
 }): Promise<DakOutwardRegisterPayload> {
   let fromDate: string;
   let toDate: string;
@@ -81,9 +85,17 @@ export async function buildDakOutwardRegisterReport(opts: {
     gte(dakOutward.despatchDate, fromDate),
     lte(dakOutward.despatchDate, toDate),
   ];
-  const scoped = opts.scopedLocationIds;
-  if (scoped && scoped.length > 0) {
-    conditions.push(or(isNull(dakOutward.yardId), inArray(dakOutward.yardId, scoped))!);
+  const filterYard = opts.yardId != null && String(opts.yardId).trim() ? String(opts.yardId).trim() : null;
+  if (filterYard) {
+    conditions.push(eq(dakOutward.yardId, filterYard));
+  } else if (!opts.adminUnrestricted) {
+    const scoped = (opts.scopedLocationIds ?? []).filter((id) => Boolean(id && String(id).trim()));
+    if (scoped.length > 0) {
+      // Strict Dispatching Location match — null yardId rows are not shared across locations.
+      conditions.push(inArray(dakOutward.yardId, scoped));
+    } else {
+      conditions.push(sql`false`);
+    }
   }
   const subjectQ = String(opts.subject ?? "").trim();
   if (subjectQ) {

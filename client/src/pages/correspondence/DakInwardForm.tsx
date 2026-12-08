@@ -191,6 +191,7 @@ export default function DakInwardForm() {
     enabled: isEdit,
   });
 
+  const isAdmin = Boolean(user?.isAdmin);
   const { data: selfEmployee } = useQuery<EmployeeRef>({
     queryKey: ["/api/hr/employees", user?.employeeId],
     queryFn: async () => {
@@ -211,18 +212,24 @@ export default function DakInwardForm() {
     [yards],
   );
 
+  const receivingLocationOptions = fromLocationOptions;
+
   const userIsHo = useMemo(() => {
+    if (user?.activeLoginLocation?.type && isHeadOfficeYard({ type: user.activeLoginLocation.type })) {
+      return true;
+    }
+    if (receivedYardId && isHeadOfficeYard(yardById[receivedYardId])) return true;
     if (selfEmployee?.yardId && isHeadOfficeYard(yardById[selfEmployee.yardId])) return true;
     return (user?.yardIds ?? []).some((yid) => isHeadOfficeYard(yardById[yid]));
-  }, [selfEmployee?.yardId, user?.yardIds, yardById]);
+  }, [user?.activeLoginLocation?.type, user?.yardIds, receivedYardId, selfEmployee?.yardId, yardById]);
 
   const markedToYardId = useMemo(() => {
     if (userIsHo) {
       const ho = yards.find((y) => isHeadOfficeYard(y));
-      return ho?.id ?? selfEmployee?.yardId ?? null;
+      return ho?.id ?? receivedYardId ?? selfEmployee?.yardId ?? null;
     }
-    return selfEmployee?.yardId ?? receivedYardId ?? null;
-  }, [userIsHo, yards, selfEmployee?.yardId, receivedYardId]);
+    return receivedYardId ?? selfEmployee?.yardId ?? null;
+  }, [userIsHo, yards, receivedYardId, selfEmployee?.yardId]);
 
   const employeesUrl = markedToYardId
     ? `/api/hr/employees?yardId=${encodeURIComponent(markedToYardId)}`
@@ -268,25 +275,50 @@ export default function DakInwardForm() {
     return Array.from(byId.values()).sort((a, b) => employeeFullName(a).localeCompare(employeeFullName(b)));
   }, [markedToEmployees, defaultRoEmployee]);
 
-  // Auto-fill received by / location from logged-in user
+  // Auto-fill received by from logged-in user
   useEffect(() => {
     if (isEdit) return;
     const name = user?.name?.trim() || "";
     if (name) setReceivedBy(name);
   }, [user?.name, isEdit]);
 
+  // Receiving Location: Active Login for regular users; Admin picks via dropdown.
   useEffect(() => {
-    if (!selfEmployee) return;
-    const yid = selfEmployee.yardId ?? null;
-    setReceivedYardId(yid);
-    const y = yid ? yardById[yid] : undefined;
-    setReceivedLocationLabel(y?.name?.trim() || y?.code?.trim() || yid || "—");
-    if (!isEdit && user?.name?.trim()) {
-      // prefer employee formal name when available
-      const empName = employeeFullName(selfEmployee);
-      if (empName) setReceivedBy(empName);
+    if (isEdit) return;
+    if (isAdmin) {
+      if (!receivedYardId && yards.length > 0) {
+        // Leave empty until Admin selects — do not invent a default.
+        setReceivedLocationLabel("");
+      }
+      return;
     }
-  }, [selfEmployee, yardById, isEdit, user?.name]);
+    const yid = user?.activeLoginLocationId ?? null;
+    setReceivedYardId(yid);
+    const fromAuth = user?.activeLoginLocation;
+    const y = yid ? yardById[yid] : undefined;
+    setReceivedLocationLabel(
+      fromAuth?.name?.trim() ||
+        fromAuth?.code?.trim() ||
+        y?.name?.trim() ||
+        y?.code?.trim() ||
+        yid ||
+        "—",
+    );
+  }, [
+    isAdmin,
+    isEdit,
+    user?.activeLoginLocationId,
+    user?.activeLoginLocation,
+    yardById,
+    yards.length,
+    receivedYardId,
+  ]);
+
+  useEffect(() => {
+    if (!selfEmployee || isEdit) return;
+    const empName = employeeFullName(selfEmployee);
+    if (empName) setReceivedBy(empName);
+  }, [selfEmployee, isEdit]);
 
   // When Received From location changes → autofill Party Name + Address from Location Master
   useEffect(() => {
@@ -414,6 +446,16 @@ export default function DakInwardForm() {
       });
       return;
     }
+    if (!receivedYardId) {
+      toast({
+        title: "Receiving Location required",
+        description: isAdmin
+          ? "Select the Receiving Location for this Inward Tapal."
+          : "Set Active Login Location before saving Inward Tapal.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (!assignedTo.trim()) {
       toast({
         title: "Marked To required",
@@ -431,7 +473,7 @@ export default function DakInwardForm() {
       subject: subject || undefined,
       modeOfReceipt: modeOfReceipt || undefined,
       status: status || undefined,
-      // Scope to the receiver's location (logged-in user), not the "from" yard/CP
+      // Receiving Location = Active Login (non-admin) or Admin selection
       yardId: receivedYardId || undefined,
       receivedBy: receivedBy || undefined,
       assignedTo: assignedTo || undefined,
@@ -622,9 +664,43 @@ export default function DakInwardForm() {
                 <p className="text-xs text-muted-foreground mt-1">Logged-in employee (auto-filled)</p>
               </div>
               <div>
-                <Label>Received Location</Label>
-                <Input value={receivedLocationLabel || "—"} readOnly className="bg-muted/40" />
-                <p className="text-xs text-muted-foreground mt-1">Logged-in user location (auto-filled)</p>
+                <Label>Receiving Location{isAdmin ? " *" : ""}</Label>
+                {isAdmin ? (
+                  <>
+                    <Select
+                      value={receivedYardId || "__none__"}
+                      onValueChange={(v) => {
+                        const yid = v === "__none__" ? null : v;
+                        setReceivedYardId(yid);
+                        const y = yid ? yardById[yid] : undefined;
+                        setReceivedLocationLabel(y?.name?.trim() || y?.code?.trim() || yid || "");
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select Receiving Location…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">Select…</SelectItem>
+                        {receivingLocationOptions.map((y) => (
+                          <SelectItem key={y.id} value={y.id}>
+                            {y.name ?? y.code ?? y.id}
+                            {y.type ? ` (${y.type})` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Admin: choose the Receiving Location for this Inward Tapal.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Input value={receivedLocationLabel || "—"} readOnly className="bg-muted/40" />
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Active Login Location (Receiving Location) — auto-filled
+                    </p>
+                  </>
+                )}
               </div>
             </div>
 

@@ -171,7 +171,7 @@ export default function DakOutwardDetail() {
               {outward.modeOfDespatch}
             </div>
             <div>
-              <span className="text-muted-foreground">Outward Location</span>
+              <span className="text-muted-foreground">Dispatching Location</span>
               <br />
               {outward.yardId ? getYardName(outward.yardId) : "—"}
             </div>

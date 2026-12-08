@@ -340,6 +340,7 @@ export default function DakOutwardForm() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const { user } = useAuth();
+  const isAdmin = Boolean(user?.isAdmin);
   const queryClient = useQueryClient();
 
   const [despatchNo, setDespatchNo] = useState("");
@@ -410,25 +411,42 @@ export default function DakOutwardForm() {
     if (name) setDespatchedBy(name);
   }, [user?.name, isEdit]);
 
+  // Dispatching Location: Active Login for regular users; Admin picks via dropdown.
   useEffect(() => {
-    if (!selfEmployee) return;
-    if (isEdit && outward) {
-      // Keep original despatch location / by on edit; only fill label if missing.
-      const yid = outward.yardId ?? selfEmployee.yardId ?? null;
-      setOutwardYardId(yid);
-      const y = yid ? yardById[yid] : undefined;
-      setOutwardLocationLabel(y?.name?.trim() || y?.code?.trim() || yid || "—");
-      if (outward.despatchedBy) setDespatchedBy(outward.despatchedBy);
+    if (isEdit) return;
+    if (isAdmin) {
+      if (!outwardYardId && yards.length > 0) {
+        setOutwardLocationLabel("");
+      }
       return;
     }
-    if (isEdit) return;
-    const yid = selfEmployee.yardId ?? null;
+    const yid = user?.activeLoginLocationId ?? null;
     setOutwardYardId(yid);
+    const fromAuth = user?.activeLoginLocation;
     const y = yid ? yardById[yid] : undefined;
-    setOutwardLocationLabel(y?.name?.trim() || y?.code?.trim() || yid || "—");
+    setOutwardLocationLabel(
+      fromAuth?.name?.trim() ||
+        fromAuth?.code?.trim() ||
+        y?.name?.trim() ||
+        y?.code?.trim() ||
+        yid ||
+        "—",
+    );
+  }, [
+    isAdmin,
+    isEdit,
+    user?.activeLoginLocationId,
+    user?.activeLoginLocation,
+    yardById,
+    yards.length,
+    outwardYardId,
+  ]);
+
+  useEffect(() => {
+    if (!selfEmployee || isEdit) return;
     const empName = employeeFullName(selfEmployee);
     if (empName) setDespatchedBy(empName);
-  }, [selfEmployee, yardById, isEdit, outward]);
+  }, [selfEmployee, isEdit]);
 
   // Prefill edit form including To / Copy To location checkboxes.
   useEffect(() => {
@@ -552,6 +570,16 @@ export default function DakOutwardForm() {
       toast({ title: "Subject required", variant: "destructive" });
       return;
     }
+    if (!outwardYardId) {
+      toast({
+        title: "Dispatching Location required",
+        description: isAdmin
+          ? "Select the Dispatching Location for this Outward Tapal."
+          : "Set Active Login Location before saving Outward Tapal.",
+        variant: "destructive",
+      });
+      return;
+    }
     const payload = {
       despatchNo: despatchNo || undefined,
       despatchDate,
@@ -559,6 +587,7 @@ export default function DakOutwardForm() {
       copyTo: copyToRecipients,
       subject: subject.trim(),
       modeOfDespatch: modeOfDespatch || undefined,
+      // Dispatching Location = Active Login (non-admin) or Admin selection
       yardId: outwardYardId || undefined,
       fileRef: fileRef || undefined,
       despatchedBy: despatchedBy || undefined,
@@ -569,7 +598,11 @@ export default function DakOutwardForm() {
 
   const saving = createMutation.isPending || updateMutation.isPending;
   const canSubmit =
-    Boolean(despatchDate) && toRecipients.length > 0 && Boolean(subject.trim()) && !saving;
+    Boolean(despatchDate) &&
+    toRecipients.length > 0 &&
+    Boolean(subject.trim()) &&
+    Boolean(outwardYardId) &&
+    !saving;
 
   const loading = isEdit && outward === undefined && !outwardError;
   if (isEdit && outwardError) {
@@ -709,9 +742,43 @@ export default function DakOutwardForm() {
                 <p className="text-xs text-muted-foreground mt-1">Logged-in employee (auto-filled).</p>
               </div>
               <div>
-                <Label>Outward Location</Label>
-                <Input value={outwardLocationLabel} readOnly className="bg-muted/40" />
-                <p className="text-xs text-muted-foreground mt-1">Logged-in user location (auto-filled).</p>
+                <Label>Dispatching Location{isAdmin ? " *" : ""}</Label>
+                {isAdmin ? (
+                  <>
+                    <Select
+                      value={outwardYardId || "__none__"}
+                      onValueChange={(v) => {
+                        const yid = v === "__none__" ? null : v;
+                        setOutwardYardId(yid);
+                        const y = yid ? yardById[yid] : undefined;
+                        setOutwardLocationLabel(y?.name?.trim() || y?.code?.trim() || yid || "");
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select Dispatching Location…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">Select…</SelectItem>
+                        {locationOptions.map((y) => (
+                          <SelectItem key={y.id} value={y.id}>
+                            {y.name ?? y.code ?? y.id}
+                            {y.type ? ` (${y.type})` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Admin: choose the Dispatching Location for this Outward Tapal.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Input value={outwardLocationLabel || "—"} readOnly className="bg-muted/40" />
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Active Login Location (Dispatching Location) — auto-filled
+                    </p>
+                  </>
+                )}
               </div>
             </div>
 
