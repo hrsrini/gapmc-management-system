@@ -13,6 +13,7 @@ import {
   pgSchema,
   text,
   integer,
+  uniqueIndex,
   doublePrecision,
   boolean,
   jsonb,
@@ -787,6 +788,8 @@ export const leaveRequests = gapmc.table("leave_requests", {
   ltcProposed: boolean("ltc_proposed").default(false),
   /** Form-1 item 10: LTC block year (user-entered, e.g. 2024-2027). */
   ltcBlockYear: text("ltc_block_year"),
+  /** Form-1 item 10: Avail Leave Encashment along with LTC (default false). */
+  ltcLeaveEncashment: boolean("ltc_leave_encashment").default(false),
   /** Form-1 item 12(i): refund undertaking text (default "Not Applicable"). */
   refundUndertakingI: text("refund_undertaking_i"),
   /** Form-1 item 12(ii): refund undertaking text (default "Not Applicable"). */
@@ -836,6 +839,8 @@ export const leaveRequests = gapmc.table("leave_requests", {
    * View/download must not recompute from live employee_leave_balances.
    */
   balanceAfterSanctionDays: doublePrecision("balance_after_sanction_days"),
+  /** Remaining EL set-off days after debit at DA approval — shown as `(+N)` in Sanction Order when > 0. */
+  setOffDaysAfterSanction: doublePrecision("set_off_days_after_sanction"),
 });
 
 /** M-01: per-employee leave-type balance (opening set at go-live; debited on DA approval when row exists). */
@@ -1116,28 +1121,32 @@ export const assistantTraders = gapmc.table("assistant_traders", {
   yardId: text("yard_id").notNull(),
 });
 
-export const assets = gapmc.table("assets", {
-  id: text("id").primaryKey(),
-  assetId: text("asset_id").notNull().unique(), // [LOC]/[TYPE]-[NNN]
-  yardId: text("yard_id").notNull(),
-  assetType: text("asset_type").notNull(), // Premises type catalogue (Shop, Godown, Auction Shed, …)
-  complexName: text("complex_name"),
-  premisesLocation: text("premises_location"),
-  propertyTaxAuthority: text("property_tax_authority"),
-  houseNo: text("house_no"),
-  electricityConnectionType: text("electricity_connection_type"),
-  contractAccountNo: text("contract_account_no"),
-  waterConnectionType: text("water_connection_type"),
-  consumerId: text("consumer_id"),
-  area: text("area"),
-  plinthAreaSqft: doublePrecision("plinth_area_sqft"),
-  value: doublePrecision("value"),
-  fileNumber: text("file_number"),
-  orderNumber: text("order_number"),
-  isActive: boolean("is_active").default(true),
-  /** M-02 lifecycle: Vacant | Vacating | Allocated | UnsafeForOccupation | Demolished */
-  premisesStatus: text("premises_status").default("Vacant").notNull(),
-});
+export const assets = gapmc.table(
+  "assets",
+  {
+    id: text("id").primaryKey(),
+    assetId: text("asset_id").notNull(),
+    yardId: text("yard_id").notNull(),
+    assetType: text("asset_type").notNull(), // Premises type catalogue (Shop, Godown, Auction Shed, … or custom)
+    complexName: text("complex_name"),
+    premisesLocation: text("premises_location"),
+    propertyTaxAuthority: text("property_tax_authority"),
+    houseNo: text("house_no"),
+    electricityConnectionType: text("electricity_connection_type"),
+    contractAccountNo: text("contract_account_no"),
+    waterConnectionType: text("water_connection_type"),
+    consumerId: text("consumer_id"),
+    area: text("area"),
+    plinthAreaSqft: doublePrecision("plinth_area_sqft"),
+    value: doublePrecision("value"),
+    fileNumber: text("file_number"),
+    orderNumber: text("order_number"),
+    isActive: boolean("is_active").default(true),
+    /** M-02 lifecycle: Vacant | Vacating | Allocated | UnsafeForOccupation | Demolished */
+    premisesStatus: text("premises_status").default("Vacant").notNull(),
+  },
+  (table) => [uniqueIndex("assets_yard_id_asset_id_unique").on(table.yardId, table.assetId)],
+);
 
 export const assetAllotments = gapmc.table("asset_allotments", {
   id: text("id").primaryKey(),

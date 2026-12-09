@@ -211,22 +211,40 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
 
   // Prefer the balance frozen at DA approval. Live balances change after later leaves
   // and must not rewrite historical Sanction Orders.
+  const balLeaveType = balanceLeaveTypeFor(lr.leaveType);
   let balanceAfter: number;
-  if (lr.balanceAfterSanctionDays != null && Number.isFinite(Number(lr.balanceAfterSanctionDays))) {
+  let setOffDaysAfter: number;
+  const hasFrozenBal =
+    lr.balanceAfterSanctionDays != null && Number.isFinite(Number(lr.balanceAfterSanctionDays));
+  const hasFrozenSetOff =
+    lr.setOffDaysAfterSanction != null && Number.isFinite(Number(lr.setOffDaysAfterSanction));
+
+  if (hasFrozenBal && (balLeaveType !== "EL" || hasFrozenSetOff)) {
     balanceAfter = Number(lr.balanceAfterSanctionDays);
+    setOffDaysAfter = balLeaveType === "EL" ? Number(lr.setOffDaysAfterSanction ?? 0) : 0;
   } else {
-    const balLeaveType = balanceLeaveTypeFor(lr.leaveType);
     const [bal] = await db
       .select()
       .from(employeeLeaveBalances)
       .where(and(eq(employeeLeaveBalances.employeeId, lr.employeeId), eq(employeeLeaveBalances.leaveType, balLeaveType)))
       .limit(1);
-    balanceAfter = bal ? Number(bal.balanceDays ?? 0) : 0;
+    balanceAfter = hasFrozenBal ? Number(lr.balanceAfterSanctionDays) : bal ? Number(bal.balanceDays ?? 0) : 0;
+    setOffDaysAfter =
+      balLeaveType === "EL"
+        ? hasFrozenSetOff
+          ? Number(lr.setOffDaysAfterSanction)
+          : bal
+            ? Number(bal.setOffDays ?? 0)
+            : 0
+        : 0;
     // Legacy approved/superseded rows: freeze whatever we print so later regenerates stay stable.
     if (lr.status === "Approved" || lr.status === "Superseded") {
       await db
         .update(leaveRequests)
-        .set({ balanceAfterSanctionDays: balanceAfter })
+        .set({
+          balanceAfterSanctionDays: balanceAfter,
+          setOffDaysAfterSanction: setOffDaysAfter,
+        })
         .where(eq(leaveRequests.id, leaveRequestId));
     }
   }
@@ -535,6 +553,7 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
         leaveTypeLabel,
         leaveType: lr.leaveType,
         balanceAfter,
+        setOffDaysAfter,
         toDate: lr.toDate,
       }),
       { gap: 0.55 },

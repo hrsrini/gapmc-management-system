@@ -2,6 +2,7 @@
  * M-01: capture date of occurrence when employee lifecycle status changes.
  */
 import { canonicalizeEmployeeStatus } from "./employee-lifecycle-status";
+import { todayYmdLocal } from "./app-timezone";
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -42,11 +43,13 @@ export function isValidStatusEffectiveDateYmd(raw: string | null | undefined): b
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d!;
 }
 
+/**
+ * Current calendar YYYY-MM-DD in the user's local timezone (client: browser local;
+ * server: per-request X-User-Timezone header, defaulting to Asia/Kolkata).
+ * Name retained for backwards compatibility with existing imports.
+ */
 export function localCalendarYmdUtc(d = new Date()): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return todayYmdLocal(d);
 }
 
 export function resolveStatusEffectiveDate(args: {

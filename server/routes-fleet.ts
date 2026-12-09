@@ -5,6 +5,7 @@
  */
 import type { Express } from "express";
 import { eq, desc, asc, and, inArray, sql, ne } from "drizzle-orm";
+import { todayYmdLocal } from "@shared/app-timezone";
 import { db } from "./db";
 import {
   employees,
@@ -538,7 +539,7 @@ export function registerFleetRoutes(app: Express) {
         return sendApiError(res, 403, "FLEET_VEHICLE_YARD_ACCESS_DENIED", "You do not have access to this vehicle's yard");
 
       const serviceDate = String(body.serviceDate ?? "").slice(0, 10);
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = todayYmdLocal();
       if (serviceDate && serviceDate > todayIso) {
         return sendApiError(res, 400, "FLEET_MAINT_DATE_FUTURE", "Maintenance date cannot be in the future");
       }

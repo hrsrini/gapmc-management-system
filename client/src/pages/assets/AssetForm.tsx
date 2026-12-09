@@ -31,6 +31,8 @@ import { PREMISES_STATUS_VALUES, premisesStatusLabel } from "@shared/premises-al
 import {
   PREMISES_LOCATION_VALUES,
   PREMISES_TYPE_VALUES,
+  PREMISES_TYPE_OTHER,
+  normalizePremisesType,
   PROPERTY_TAX_AUTHORITY_VALUES,
   UTILITY_CONNECTION_VALUES,
   migrateLegacyPremisesType,
@@ -95,6 +97,7 @@ export default function AssetForm() {
   const [assetId, setAssetId] = useState("");
   const [yardId, setYardId] = useState("");
   const [assetType, setAssetType] = useState<string>("Shop");
+  const [customAssetType, setCustomAssetType] = useState<string>("");
   const [premisesLocation, setPremisesLocation] = useState("");
   const [propertyTaxAuthority, setPropertyTaxAuthority] = useState("");
   const [houseNo, setHouseNo] = useState("");
@@ -150,7 +153,18 @@ export default function AssetForm() {
     if (!existing) return;
     setAssetId(existing.assetId ?? "");
     setYardId(existing.yardId ?? "");
-    setAssetType(migrateLegacyPremisesType(existing.assetType));
+    const existingType = String(existing.assetType ?? "").trim();
+    const catalogType = normalizePremisesType(existingType);
+    if (catalogType) {
+      setAssetType(catalogType);
+      setCustomAssetType("");
+    } else if (existingType && existingType !== "Building") {
+      setAssetType(PREMISES_TYPE_OTHER);
+      setCustomAssetType(existingType);
+    } else {
+      setAssetType(migrateLegacyPremisesType(existingType));
+      setCustomAssetType("");
+    }
     setPremisesLocation(existing.premisesLocation ?? "");
     setPropertyTaxAuthority(existing.propertyTaxAuthority ?? "");
     setHouseNo(existing.houseNo ?? "");
@@ -248,7 +262,7 @@ export default function AssetForm() {
     const payload: Record<string, unknown> = {
       assetId: assetId.trim(),
       yardId,
-      assetType,
+      assetType: assetType === PREMISES_TYPE_OTHER ? customAssetType.trim() : assetType,
       premisesLocation: premisesLocation || null,
       propertyTaxAuthority: propertyTaxAuthority || null,
       houseNo: houseNo.trim() || null,
@@ -269,6 +283,14 @@ export default function AssetForm() {
     e.preventDefault();
     if (!assetId.trim() || !yardId) {
       toast({ title: "Validation", description: "Premises ID and Yard are required.", variant: "destructive" });
+      return;
+    }
+    if (assetType === PREMISES_TYPE_OTHER && !customAssetType.trim()) {
+      toast({
+        title: "Validation",
+        description: "Please enter a custom premises type.",
+        variant: "destructive",
+      });
       return;
     }
     if (!isValidAreaSqm(area)) {
@@ -330,7 +352,7 @@ export default function AssetForm() {
             {isEdit ? "Edit Premises (M-02)" : "Premises Master Registration (M-02)"}
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Register a physical unit (shop, stall, godown, office, shed, etc.). Premises ID format: [LOC]/[TYPE]-[NNN].
+            Register a physical unit (shop, stall, godown, office, shed, etc.). Premises ID must be unique within the selected Yard.
           </p>
         </CardHeader>
         <CardContent>
@@ -341,7 +363,7 @@ export default function AssetForm() {
                 <Input
                   value={assetId}
                   onChange={(e) => setAssetId(e.target.value)}
-                  placeholder="e.g. MGP/SHOP-001"
+                  placeholder="Enter Premises ID"
                   required
                 />
               </div>
@@ -365,7 +387,13 @@ export default function AssetForm() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Premises type</Label>
-                <Select value={assetType} onValueChange={setAssetType}>
+                <Select
+                  value={assetType}
+                  onValueChange={(v) => {
+                    setAssetType(v);
+                    if (v !== PREMISES_TYPE_OTHER) setCustomAssetType("");
+                  }}
+                >
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
@@ -375,8 +403,18 @@ export default function AssetForm() {
                         {t}
                       </SelectItem>
                     ))}
+                    <SelectItem value={PREMISES_TYPE_OTHER}>{PREMISES_TYPE_OTHER}</SelectItem>
                   </SelectContent>
                 </Select>
+                {assetType === PREMISES_TYPE_OTHER && (
+                  <Input
+                    value={customAssetType}
+                    onChange={(e) => setCustomAssetType(e.target.value)}
+                    placeholder="Enter custom premises type"
+                    maxLength={100}
+                    required
+                  />
+                )}
               </div>
               <div className="space-y-2">
                 <Label>Premises location</Label>

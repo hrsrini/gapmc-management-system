@@ -271,6 +271,7 @@ function renderForm1(
     lastLeave: string;
     ltcProposed: boolean;
     ltcBlockYear: string;
+    ltcLeaveEncashment: boolean;
     addressDuringLeave: string;
     leaveHq: string;
     substituteLabel: string;
@@ -358,7 +359,7 @@ function renderForm1(
 
   const blockYear = blankOr(ctx.ltcBlockYear, "_______");
   const ltcText = ctx.ltcProposed
-    ? `I propose to avail myself of leave travel concession for the block year ${blockYear} ensuing leave.`
+    ? `I propose to avail myself of leave travel concession for the block year ${blockYear} ensuing leave. Leave Encashment: ${ctx.ltcLeaveEncashment ? "Yes" : "No"}.`
     : `I do not propose to avail myself of leave travel concession for the block year ${blockYear} ensuing leave.`;
   form1Row(doc, "10", "Leave Travel Concession", ltcText);
   form1Row(doc, "11", "Address during the leave period", ctx.addressDuringLeave || "—");
@@ -679,6 +680,7 @@ export async function generateLeaveApplicationPdf(
       lastLeave,
       ltcProposed: lr.ltcProposed === true,
       ltcBlockYear: lr.ltcBlockYear ?? "",
+      ltcLeaveEncashment: lr.ltcLeaveEncashment === true,
       addressDuringLeave: lr.addressDuringLeave ?? "",
       leaveHq: lr.leaveHq ?? "",
       substituteLabel,

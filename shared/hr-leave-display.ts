@@ -525,13 +525,20 @@ export function buildSanctionBalanceCertificateParagraph(opts: {
   /** Leave type code — Commuted Leave certificate names Half Pay Leave. */
   leaveType?: string | null;
   balanceAfter: number;
+  /** Remaining EL set-off days after sanctioning (displayed as `(+N)` only when > 0). */
+  setOffDaysAfter?: number | null;
   toDate: string;
 }): string {
   const balLabel = sanctionBalanceTypeLabel(opts.leaveType, opts.leaveTypeLabel);
   const leaveLower = leaveTypeSanctionLabel(balLabel).toLowerCase();
   const bal = Number.isFinite(opts.balanceAfter) ? opts.balanceAfter : 0;
+  const rawSetOff = opts.setOffDaysAfter != null ? Number(opts.setOffDaysAfter) : 0;
+  const isEl =
+    String(opts.leaveType ?? "").trim().toUpperCase() === "EL" || leaveLower === "earned leave";
+  const balDisplay =
+    isEl && Number.isFinite(rawSetOff) && rawSetOff > 0 ? `${bal} (+${rawSetOff})` : `${bal}`;
   const asOn = formatSanctionBalanceAsOnDate(opts.toDate);
-  return `Certified that the balance ${leaveLower} after sanctioning the above leave is ${bal} days as on ${asOn}.`;
+  return `Certified that the balance ${leaveLower} after sanctioning the above leave is ${balDisplay} days as on ${asOn}.`;
 }
 
 /** @deprecated Prefer buildSanctionContinuationParagraph + buildSanctionBalanceCertificateParagraph. */

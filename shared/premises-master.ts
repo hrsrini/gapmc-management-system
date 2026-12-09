@@ -38,9 +38,23 @@ export const UTILITY_CONNECTION_VALUES = ["No Connection", "Shared", "Independen
 
 export type UtilityConnectionType = (typeof UTILITY_CONNECTION_VALUES)[number];
 
+export const PREMISES_TYPE_OTHER = "Other" as const;
+
 export function normalizePremisesType(v: unknown): PremisesType | null {
   const s = String(v ?? "").trim();
   return (PREMISES_TYPE_VALUES as readonly string[]).includes(s) ? (s as PremisesType) : null;
+}
+
+/**
+ * Resolve a Premises Type value for storage: accepts catalogue values or any custom text
+ * entered via the "Other" option (up to 100 chars). Returns null if empty or bare "Other".
+ */
+export function resolvePremisesType(v: unknown): string | null {
+  const s = String(v ?? "").trim();
+  if (!s || s.toLowerCase() === PREMISES_TYPE_OTHER.toLowerCase()) return null;
+  const catalog = normalizePremisesType(s);
+  if (catalog) return catalog;
+  return s.slice(0, 100);
 }
 
 export function normalizePremisesLocation(v: unknown): PremisesLocation | null {

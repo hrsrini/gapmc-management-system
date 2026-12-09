@@ -1,6 +1,7 @@
 /** US-M02-003: Premises Allocation Record helpers (entity / Track B). */
 
 import { isTrackBGovtSubType } from "./track-b-entity";
+import { todayYmdLocal } from "./app-timezone";
 
 export const AGREEMENT_TYPES = ["RentalAgreement", "LeaseAgreement", "LeaveAndLicence"] as const;
 export type AgreementType = (typeof AGREEMENT_TYPES)[number];
@@ -124,10 +125,9 @@ export function todayYmdIst(d = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
-/** Local calendar YYYY-MM-DD (runtime default timezone). Prefer todayYmdIst for server business rules. */
+/** Local calendar YYYY-MM-DD in user's timezone (client: browser local; server: X-User-Timezone or IST). */
 export function localCalendarYmd(d = new Date()): string {
-  const y = d.getFullYear();
-  return `${y}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return todayYmdLocal(d);
 }
 
 /** Local clock HH:mm for `<input type="time">` defaults. */
@@ -136,7 +136,7 @@ export function localClockHm(d = new Date()): string {
 }
 
 /** Vacated-on (agreement end) must be on or before `todayYmd` (lexicographic YYYY-MM-DD compare). */
-export function assertVacatedToDateNotFuture(toYmd: string, todayYmd = todayYmdUtc()): string | null {
+export function assertVacatedToDateNotFuture(toYmd: string, todayYmd = todayYmdLocal()): string | null {
   const s = String(toYmd ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return "Vacated on must be a valid date (YYYY-MM-DD).";
   if (s > String(todayYmd).trim()) return "Vacated on cannot be later than today.";
@@ -144,7 +144,7 @@ export function assertVacatedToDateNotFuture(toYmd: string, todayYmd = todayYmdU
 }
 
 /** Cap vacated-on display/storage to today when agreement `toDate` is still in the future. */
-export function capVacatedOnYmd(toYmd: string, todayYmd = todayYmdUtc()): string {
+export function capVacatedOnYmd(toYmd: string, todayYmd = todayYmdLocal()): string {
   const s = String(toYmd ?? "").trim().slice(0, 10);
   const today = String(todayYmd).trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return today;

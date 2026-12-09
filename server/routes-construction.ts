@@ -5,6 +5,7 @@
  */
 import type { Express } from "express";
 import { eq, desc, and, inArray, sql } from "drizzle-orm";
+import { todayYmdLocal } from "@shared/app-timezone";
 import { db } from "./db";
 import { works, worksMilestones, worksFinalAccounts, amcContracts, amcBills, landRecords, fixedAssets } from "@shared/db-schema";
 import { nanoid } from "nanoid";
@@ -76,7 +77,7 @@ export function registerConstructionRoutes(app: Express) {
         return sendApiError(res, 400, "E-AST-CON-002", "Completion % cannot be less than previously approved/recorded progress");
       }
       const actualDate = body.actualDate ? String(body.actualDate).slice(0, 10) : null;
-      if (actualDate && actualDate > new Date().toISOString().slice(0, 10)) {
+      if (actualDate && actualDate > todayYmdLocal()) {
         return sendApiError(res, 400, "MILESTONE_DATE_FUTURE", "Actual date cannot be in the future");
       }
 

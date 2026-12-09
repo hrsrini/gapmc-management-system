@@ -4,6 +4,7 @@
 import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { db } from "./db";
 import { employees } from "@shared/db-schema";
+import { todayYmdLocal } from "@shared/app-timezone";
 import { INDIAN_IFSC_RE, INDIAN_MOBILE_10_RE, isStrictAadhaar12Digits } from "@shared/india-validation";
 import {
   getPasswordPolicyBrUsr10FirstViolation,
@@ -107,7 +108,7 @@ function parseIsoDateParts(s: string): { y: number; m: number; d: number } {
 
 /** BR-EMP-04: joining date ≤ today; DOB implies age ≥ 18 on date of joining (and DOB ≤ joining). */
 export function assertJoiningAndDob(joiningDate: string, dob: string | null | undefined): void {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayYmdLocal();
   const j = joiningDate.trim().slice(0, 10);
   if (j > today) {
     throw new HrEmployeeRuleError("HR_EMP_JOINING_FUTURE", "Date of joining cannot be after today.");

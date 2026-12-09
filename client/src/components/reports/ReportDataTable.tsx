@@ -125,10 +125,22 @@ export function ReportDataTable({
     return () => ro.disconnect();
   }, [rows, columns]);
 
+  const syncingFromRef = useRef<HTMLDivElement | null>(null);
+  const syncRafRef = useRef<number | null>(null);
+
   const syncScroll = useCallback((source: HTMLDivElement) => {
+    if (syncingFromRef.current && syncingFromRef.current !== source) return;
+    syncingFromRef.current = source;
     const x = source.scrollLeft;
     [topScrollRef, mainScrollRef].forEach((r) => {
-      if (r.current && r.current !== source) r.current.scrollLeft = x;
+      if (r.current && r.current !== source && Math.abs(r.current.scrollLeft - x) > 0.5) {
+        r.current.scrollLeft = x;
+      }
+    });
+    if (syncRafRef.current != null) cancelAnimationFrame(syncRafRef.current);
+    syncRafRef.current = requestAnimationFrame(() => {
+      syncingFromRef.current = null;
+      syncRafRef.current = null;
     });
   }, []);
 
@@ -225,7 +237,7 @@ export function ReportDataTable({
         ref={mainScrollRef}
         className={
           layout === "scroll"
-            ? "max-h-[min(70vh,640px)] overflow-auto scroll-smooth border-x border-b border-border rounded-b-md [overflow-scrolling:touch] overscroll-x-contain"
+            ? "max-h-[min(70vh,640px)] overflow-auto border-x border-b border-border rounded-b-md [overflow-scrolling:touch] overscroll-x-contain"
             : "max-h-[min(70vh,640px)] overflow-y-auto overflow-x-hidden scroll-smooth border border-border rounded-md [overflow-scrolling:touch]"
         }
         onScroll={(e) => {

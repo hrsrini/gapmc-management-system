@@ -88,6 +88,7 @@ interface LeaveRequest {
   addressDuringLeave?: string | null;
   ltcProposed?: boolean | null;
   ltcBlockYear?: string | null;
+  ltcLeaveEncashment?: boolean | null;
   refundUndertakingI?: string | null;
   refundUndertakingIi?: string | null;
   leaveHq?: string | null;
@@ -115,6 +116,8 @@ interface LeaveRequest {
   orderDate?: string | null;
   /** Balance after debit frozen at DA approval (Sanction Order certificate). */
   balanceAfterSanctionDays?: number | null;
+  /** Remaining EL set-off days frozen at DA approval (Sanction Order certificate). */
+  setOffDaysAfterSanction?: number | null;
 }
 interface Employee {
   id: string;
@@ -358,7 +361,7 @@ function leaveBalanceAfterDebit(
   if (!bal) return null;
 
   let available = Number(bal.balanceDays ?? 0);
-  const asOf = new Date().toISOString().slice(0, 10);
+  const asOf = localCalendarYmd();
   let setOffAvailable = 0;
   if (String(balLeaveType).trim().toUpperCase() === "EL") {
     const setOffDays = Number(bal.setOffDays ?? 0);
@@ -394,12 +397,54 @@ function leaveBalanceAfterDebit(
   return Math.max(0, available - debit);
 }
 
+function computeSanctionSetOffAfter(
+  leave: LeaveRequest,
+  balances: LeaveBalanceRow[],
+  approved: boolean,
+  revisedFromLeave?: LeaveRequest | null,
+): number {
+  const balLeaveType = leave.leaveType === "COMMUTED" ? "HPL" : leave.leaveType;
+  if (String(balLeaveType).trim().toUpperCase() !== "EL") return 0;
+  const bal = balances.find(
+    (b) =>
+      b.employeeId === leave.employeeId &&
+      String(b.leaveType).trim().toUpperCase() === "EL",
+  );
+  if (approved) {
+    if (leave.setOffDaysAfterSanction != null && Number.isFinite(Number(leave.setOffDaysAfterSanction))) {
+      return Number(leave.setOffDaysAfterSanction);
+    }
+    return bal ? Number(bal.setOffDays ?? 0) : 0;
+  }
+  if (!bal) return 0;
+  const asOf = localCalendarYmd();
+  const setOffDays = Number(bal.setOffDays ?? 0);
+  const setOffExpiry = bal.setOffExpiryDate ? String(bal.setOffExpiryDate).trim() : "";
+  let setOffAvailable = setOffDays > 0 && (!setOffExpiry || setOffExpiry >= asOf) ? setOffDays : 0;
+  if (revisedFromLeave && revisedFromLeave.status === "Approved") {
+    const origDebit = Number(revisedFromLeave.debitDays ?? 0);
+    if (origDebit > 0) {
+      const fromSetOff =
+        revisedFromLeave.debitFromSetOffDays != null ? Number(revisedFromLeave.debitFromSetOffDays) : null;
+      const fromBalance =
+        revisedFromLeave.debitFromBalanceDays != null ? Number(revisedFromLeave.debitFromBalanceDays) : null;
+      if (fromSetOff != null && fromBalance != null && Math.abs(fromSetOff + fromBalance - origDebit) < 1e-6) {
+        setOffAvailable += fromSetOff;
+      }
+    }
+  }
+  const debit = Number(leave.debitDays ?? 0);
+  if (debit <= 0) return Math.max(0, setOffAvailable);
+  return Math.max(0, setOffAvailable - debit);
+}
+
 function SanctionOrderPreviewPanel({
   leave,
   employee,
   employeeLabel,
   copyToList,
   balanceAfter,
+  setOffDaysAfter,
   prefixSuffixNil,
   fileNo,
   usingDefaultCopyTo,
@@ -414,6 +459,7 @@ function SanctionOrderPreviewPanel({
   employeeLabel: string;
   copyToList: string[];
   balanceAfter: number | null;
+  setOffDaysAfter?: number | null;
   prefixSuffixNil: boolean;
   fileNo?: string | null;
   usingDefaultCopyTo?: boolean;
@@ -543,6 +589,7 @@ function SanctionOrderPreviewPanel({
               leaveTypeLabel,
               leaveType: leave.leaveType,
               balanceAfter: balanceAfter ?? 0,
+              setOffDaysAfter,
               toDate: leave.toDate,
             })}
             {pendingFileNo || balanceAfter == null ? (
@@ -661,6 +708,7 @@ export default function LeaveRequests() {
   const [newAddress, setNewAddress] = useState("");
   const [newLtc, setNewLtc] = useState(false);
   const [newLtcBlockYear, setNewLtcBlockYear] = useState("");
+  const [newLtcLeaveEncashment, setNewLtcLeaveEncashment] = useState(false);
   const [newRefundI, setNewRefundI] = useState("Not Applicable");
   const [newRefundIi, setNewRefundIi] = useState("Not Applicable");
   const [newLeaveHq, setNewLeaveHq] = useState("");
@@ -969,6 +1017,7 @@ export default function LeaveRequests() {
       setNewAddress("");
       setNewLtc(false);
       setNewLtcBlockYear("");
+      setNewLtcLeaveEncashment(false);
       setNewRefundI("Not Applicable");
       setNewRefundIi("Not Applicable");
       setNewLeaveHq("");
@@ -1149,8 +1198,8 @@ export default function LeaveRequests() {
       toDate: r.toDate,
       reason: r.reason ?? "",
       _reason: (
-        <div className="flex flex-col gap-0.5 text-xs">
-          {r.reason ? <span className="line-clamp-2">{r.reason}</span> : <span className="text-muted-foreground">—</span>}
+        <div className="flex flex-col gap-0.5 text-xs min-w-[180px] max-w-[260px] whitespace-normal break-words">
+          {r.reason ? <span className="whitespace-normal break-words">{r.reason}</span> : <span className="text-muted-foreground">—</span>}
           {r.supportingDocumentUrl ? (
             <a
               className="text-primary underline truncate max-w-[220px]"
@@ -1170,21 +1219,21 @@ export default function LeaveRequests() {
           : "",
       dvReturnSnippet: r.dvReturnRemarks ? `DV return: ${r.dvReturnRemarks}` : "",
       _statusBlock: (
-        <div className="flex flex-col gap-1">
-          <Badge variant="secondary">{r.status}</Badge>
+        <div className="flex flex-col gap-1 min-w-[160px] max-w-[240px] whitespace-normal break-words">
+          <Badge variant="secondary" className="w-fit">{r.status}</Badge>
           {r.isRetrospective ? <span className="text-xs text-muted-foreground">Retrospective</span> : null}
           {r.status === "Rejected" && r.rejectionRemarks && (
-            <span className="text-xs text-muted-foreground line-clamp-2" title={r.rejectionRemarks}>
+            <span className="text-xs text-muted-foreground whitespace-normal break-words" title={r.rejectionRemarks}>
               {r.rejectionReasonCode}: {r.rejectionRemarks}
             </span>
           )}
           {r.controllingOfficerRemarks && (
-            <span className="text-xs text-muted-foreground line-clamp-2" title={r.controllingOfficerRemarks}>
+            <span className="text-xs text-muted-foreground whitespace-normal break-words" title={r.controllingOfficerRemarks}>
               DV remarks: {r.controllingOfficerRemarks}
             </span>
           )}
           {r.dvReturnRemarks && (
-            <span className="text-xs text-muted-foreground line-clamp-2" title={r.dvReturnRemarks}>
+            <span className="text-xs text-muted-foreground whitespace-normal break-words" title={r.dvReturnRemarks}>
               DV return: {r.dvReturnRemarks}
             </span>
           )}
@@ -1849,7 +1898,11 @@ export default function LeaveRequests() {
                         type="radio"
                         name="ltc-proposed"
                         checked={newLtc === false}
-                        onChange={() => setNewLtc(false)}
+                        onChange={() => {
+                          setNewLtc(false);
+                          setNewLtcBlockYear("");
+                          setNewLtcLeaveEncashment(false);
+                        }}
                       />
                       No
                     </label>
@@ -1866,8 +1919,34 @@ export default function LeaveRequests() {
                     value={newLtcBlockYear}
                     onChange={(e) => setNewLtcBlockYear(e.target.value)}
                     placeholder="e.g. 2024-2027"
+                    disabled={!newLtc}
                   />
                 </div>
+                {newLtc && (
+                  <div className="space-y-2">
+                    <Label>Do You Want to Avail Leave Encashment?</Label>
+                    <div className="flex items-center gap-4">
+                      <label className="flex items-center gap-2 text-sm">
+                        <input
+                          type="radio"
+                          name="ltc-leave-encashment"
+                          checked={newLtcLeaveEncashment === true}
+                          onChange={() => setNewLtcLeaveEncashment(true)}
+                        />
+                        Yes
+                      </label>
+                      <label className="flex items-center gap-2 text-sm">
+                        <input
+                          type="radio"
+                          name="ltc-leave-encashment"
+                          checked={newLtcLeaveEncashment === false}
+                          onChange={() => setNewLtcLeaveEncashment(false)}
+                        />
+                        No
+                      </label>
+                    </div>
+                  </div>
+                )}
                 <div className="rounded-md border bg-muted/30 p-3 space-y-3">
                   <p className="text-sm font-medium">
                     12. In the event of my resignation or Voluntary retirement from service I undertake to refund:
@@ -2081,7 +2160,8 @@ export default function LeaveRequests() {
                   substituteEmployeeId: null,
                   addressDuringLeave: newAddress.trim() || null,
                   ltcProposed: newLtc,
-                  ltcBlockYear: newLtcBlockYear.trim() || null,
+                  ltcBlockYear: newLtc ? newLtcBlockYear.trim() || null : null,
+                  ltcLeaveEncashment: newLtc ? newLtcLeaveEncashment : false,
                   refundUndertakingI: newRefundI.trim() || "Not Applicable",
                   refundUndertakingIi: newRefundIi.trim() || "Not Applicable",
                   leaveHq: newLeaveHq.trim() || null,
@@ -2394,6 +2474,14 @@ export default function LeaveRequests() {
               employeeLabel={employeeLabelById[approveLeave.employeeId] ?? approveLeave.employeeId}
               copyToList={approvePreviewCopyTo}
               balanceAfter={approvePreviewBalanceAfter}
+              setOffDaysAfter={computeSanctionSetOffAfter(
+                approveLeave,
+                balances,
+                false,
+                approveLeave.revisedFromLeaveId
+                  ? (list ?? []).find((x) => x.id === approveLeave.revisedFromLeaveId) ?? null
+                  : null,
+              )}
               prefixSuffixNil={approvePrefixSuffixNil}
               usingDefaultCopyTo={approveCopyToRows.map((x) => x.trim()).filter(Boolean).length === 0}
               pendingFileNo
@@ -2690,6 +2778,14 @@ export default function LeaveRequests() {
               employeeLabel={employeeLabelById[previewOrderLeave.employeeId] ?? previewOrderLeave.employeeId}
               copyToList={previewOrderCopyTo.list}
               balanceAfter={previewOrderBalanceAfter}
+              setOffDaysAfter={computeSanctionSetOffAfter(
+                previewOrderLeave,
+                balances,
+                previewOrderLeave.status === "Approved" || previewOrderLeave.status === "Superseded",
+                previewOrderLeave.revisedFromLeaveId
+                  ? (list ?? []).find((x) => x.id === previewOrderLeave.revisedFromLeaveId) ?? null
+                  : null,
+              )}
               prefixSuffixNil={Boolean(previewOrderLeave.prefixSuffixDisallowed)}
               fileNo={previewOrderLeave.fileNo}
               usingDefaultCopyTo={previewOrderCopyTo.usingDefault}

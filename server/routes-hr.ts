@@ -2656,7 +2656,11 @@ export function registerHrRoutes(app: Express) {
         substituteEmployeeId: body.substituteEmployeeId ? String(body.substituteEmployeeId).trim() : null,
         addressDuringLeave: body.addressDuringLeave ? String(body.addressDuringLeave).trim() : null,
         ltcProposed: body.ltcProposed === true,
-        ltcBlockYear: body.ltcBlockYear != null && String(body.ltcBlockYear).trim() !== "" ? String(body.ltcBlockYear).trim() : null,
+        ltcBlockYear:
+          body.ltcProposed === true && body.ltcBlockYear != null && String(body.ltcBlockYear).trim() !== ""
+            ? String(body.ltcBlockYear).trim()
+            : null,
+        ltcLeaveEncashment: body.ltcProposed === true && body.ltcLeaveEncashment === true,
         refundUndertakingI:
           body.refundUndertakingI != null && String(body.refundUndertakingI).trim() !== ""
             ? String(body.refundUndertakingI).trim()
@@ -2936,6 +2940,15 @@ export function registerHrRoutes(app: Express) {
       }
       if (!statusChange && body.ltcProposed !== undefined) {
         updates.ltcProposed = body.ltcProposed === true;
+        if (body.ltcProposed !== true) {
+          updates.ltcBlockYear = null;
+          updates.ltcLeaveEncashment = false;
+        }
+      }
+      if (!statusChange && body.ltcLeaveEncashment !== undefined) {
+        const effectiveLtc =
+          updates.ltcProposed !== undefined ? updates.ltcProposed === true : existing.ltcProposed === true;
+        updates.ltcLeaveEncashment = effectiveLtc && body.ltcLeaveEncashment === true;
       }
 
       if (!statusChange) {
@@ -3097,6 +3110,8 @@ export function registerHrRoutes(app: Express) {
                 )
                 .limit(1);
               updates.balanceAfterSanctionDays = balRow ? Number(balRow.balanceDays ?? 0) : 0;
+              updates.setOffDaysAfterSanction =
+                balLeaveType === "EL" && balRow ? Number(balRow.setOffDays ?? 0) : 0;
             }
 
             // Handle DA override of prefix/suffix

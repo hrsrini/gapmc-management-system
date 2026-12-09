@@ -7,6 +7,7 @@ import { serveStatic } from "./static";
 import { createServer } from "http";
 import { pool } from "./db";
 import { ensureLocalUploadsRoot, getConfiguredObjectStorageDriver } from "./object-storage";
+import { requestTimezoneMiddleware } from "./request-timezone";
 import {
   ensureSupabaseStorageConfigReady,
   formatSupabaseStorageStartupLine,
@@ -47,6 +48,7 @@ app.use(
 );
 
 app.use(express.urlencoded({ extended: false }));
+app.use(requestTimezoneMiddleware);
 
 const sessionSecret = process.env.SESSION_SECRET || "gapmc-dev-secret-change-in-production";
 

@@ -127,6 +127,7 @@ import {
   migrateLegacyPremisesType,
   normalizePremisesLocation,
   normalizePremisesType,
+  resolvePremisesType,
   normalizePropertyTaxAuthority,
   normalizeUtilityConnection,
 } from "@shared/premises-master";
@@ -4791,13 +4792,24 @@ export function registerTradersAssetsRoutes(app: Express) {
       if (!yv.ok) return sendApiError(res, 400, yv.code, yv.message);
       const premisesCode = String(body.assetId ?? "").trim();
       if (!premisesCode) return sendApiError(res, 400, "ASSET_ID_REQUIRED", "Premises ID is required");
-      const [dupCreate] = await db.select({ id: assets.id }).from(assets).where(eq(assets.assetId, premisesCode)).limit(1);
-      if (dupCreate) return sendApiError(res, 400, "ASSET_ID_DUPLICATE", "Premises ID already exists");
+      const [dupCreate] = await db
+        .select({ id: assets.id })
+        .from(assets)
+        .where(and(eq(assets.yardId, yid), eq(assets.assetId, premisesCode)))
+        .limit(1);
+      if (dupCreate) {
+        return sendApiError(
+          res,
+          400,
+          "ASSET_ID_DUPLICATE",
+          "Premises ID already exists for the selected location. Please enter a different Premises ID.",
+        );
+      }
       const areaNorm = normalizePremisesAreaSqm(body.area);
       if (!areaNorm.ok) return sendApiError(res, 400, areaNorm.code, areaNorm.message);
       const id = nanoid();
       const rawType = (body as Record<string, unknown>).assetType ?? (body as Record<string, unknown>).asset_type;
-      const assetType = normalizePremisesType(rawType) ?? migrateLegacyPremisesType(String(rawType ?? "Shop"));
+      const assetType = resolvePremisesType(rawType) ?? migrateLegacyPremisesType(String(rawType ?? "Shop"));
       await db.insert(assets).values({
         id,
         assetId: premisesCode,
@@ -4861,22 +4873,34 @@ export function registerTradersAssetsRoutes(app: Express) {
       if (!yvPut.ok) return sendApiError(res, 400, yvPut.code, yvPut.message);
       const raw = body as Record<string, unknown>;
       const updates: Record<string, unknown> = {};
-      if (raw.assetId !== undefined) {
-        const premisesCode = raw.assetId == null ? "" : String(raw.assetId).trim();
-        if (!premisesCode) return sendApiError(res, 400, "ASSET_ID_REQUIRED", "Premises ID is required");
-        if (premisesCode !== existing.assetId) {
-          const [dupUpdate] = await db
-            .select({ id: assets.id })
-            .from(assets)
-            .where(and(eq(assets.assetId, premisesCode), ne(assets.id, id)))
-            .limit(1);
-          if (dupUpdate) return sendApiError(res, 400, "ASSET_ID_DUPLICATE", "Premises ID already exists");
+      const effectivePremisesCode =
+        raw.assetId !== undefined
+          ? raw.assetId == null
+            ? ""
+            : String(raw.assetId).trim()
+          : existing.assetId;
+      if (!effectivePremisesCode) return sendApiError(res, 400, "ASSET_ID_REQUIRED", "Premises ID is required");
+      if (effectivePremisesCode !== existing.assetId || newYard !== existing.yardId) {
+        const [dupUpdate] = await db
+          .select({ id: assets.id })
+          .from(assets)
+          .where(and(eq(assets.yardId, newYard), eq(assets.assetId, effectivePremisesCode), ne(assets.id, id)))
+          .limit(1);
+        if (dupUpdate) {
+          return sendApiError(
+            res,
+            400,
+            "ASSET_ID_DUPLICATE",
+            "Premises ID already exists for the selected location. Please enter a different Premises ID.",
+          );
         }
-        updates.assetId = premisesCode;
       }
+      if (raw.assetId !== undefined) updates.assetId = effectivePremisesCode;
       if (raw.yardId !== undefined) updates.yardId = String(raw.yardId);
       if (raw.assetType !== undefined || raw.asset_type !== undefined) {
-        const t = normalizePremisesType(raw.assetType ?? raw.asset_type) ?? migrateLegacyPremisesType(String(raw.assetType ?? raw.asset_type ?? existing.assetType));
+        const t =
+          resolvePremisesType(raw.assetType ?? raw.asset_type) ??
+          migrateLegacyPremisesType(String(raw.assetType ?? raw.asset_type ?? existing.assetType));
         updates.assetType = t;
       }
       if (raw.complexName !== undefined) updates.complexName = raw.complexName == null ? null : String(raw.complexName);

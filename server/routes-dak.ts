@@ -25,6 +25,7 @@ import {
   isAllowedVoucherAttachmentFileName,
 } from "./voucher-attachment-storage";
 import { readDakAttachmentBuffer, unlinkDakAttachmentIfExists, writeDakAttachmentBuffer } from "./dak-attachment-storage";
+import { todayYmdLocal } from "@shared/app-timezone";
 
 const MAX_DAK_ATTACHMENTS = 20;
 
@@ -145,7 +146,7 @@ function resolveDakLocationYardId(
 }
 
 function todayUtcYmd(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayYmdLocal();
 }
 
 export function registerDakRoutes(app: Express) {
