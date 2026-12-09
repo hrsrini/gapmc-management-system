@@ -284,7 +284,7 @@ export const MENU_LINKS: MenuLinkDefinition[] = [
     group: "Assets (IOMS M-02)",
     title: "Rent Agreement Generator",
     href: "/assets/agreements",
-    routePrefixes: ["/assets/agreements/leave-licence"],
+    routePrefixes: ["/assets/agreements/leave-licence", "/assets/agreements"],
     apiPrefixes: ["/api/ioms/premises-agreements"],
   },
 

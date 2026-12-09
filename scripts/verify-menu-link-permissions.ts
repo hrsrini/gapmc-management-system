@@ -24,7 +24,7 @@ async function main() {
     ["/assets", ["m02_premises_register"]],
     ["/assets/new", ["m02_premises_master_registration"]],
     ["/assets/premises-master-report", ["m02_premises_master_report"]],
-    ["/assets/agreements", ["m02_premises_allocations"]],
+    ["/assets/agreements", ["m02_premises_allocations", "m02_rent_agreement_generator"]],
     ["/assets/agreements/approvals", ["m02_allotment_approvals"]],
     ["/assets/agreements/mis", ["m02_allotment_mis"]],
     ["/assets/agreements/leave-licence/new", ["m02_rent_agreement_generator"]],

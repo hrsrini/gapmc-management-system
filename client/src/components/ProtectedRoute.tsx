@@ -112,14 +112,23 @@ export function ProtectedRoute({
 
   // M-10 Direct URL Access Enforcement:
   // If menu-level permissions are active and this URL maps to controlled menu link(s),
-  // require BOTH Menu Access AND Read permission (per FRD Section 8 & 9).
+  // require Menu Access AND Read (or Create/Update for dedicated creation/action routes).
   const isAdmin = Boolean(user?.isAdmin) || Boolean((user?.roles ?? []).some((r) => r.tier === 'ADMIN'));
   if (!isAdmin && user?.menuPermissionsActive) {
     const matchedMenuKeys = getMenuKeysForRoutePath(location);
     if (matchedMenuKeys.length > 0) {
       const hasMenu = matchedMenuKeys.some((k) => canAccessMenu(k));
       const hasRead = matchedMenuKeys.some((k) => canMenuAction(k, 'Read'));
-      if (!hasMenu || !hasRead) {
+      const isActionEntryRoute =
+        location.endsWith('/new') ||
+        location.endsWith('/create') ||
+        location.endsWith('/import') ||
+        location.endsWith('/deposit-entry') ||
+        location.endsWith('/approvals');
+      const hasEntryAction =
+        isActionEntryRoute &&
+        matchedMenuKeys.some((k) => canMenuAction(k, 'Create') || canMenuAction(k, 'Update') || canMenuAction(k, 'Approve'));
+      if (!hasMenu || (!hasRead && !hasEntryAction)) {
         return <AccessDenied />;
       }
     }
