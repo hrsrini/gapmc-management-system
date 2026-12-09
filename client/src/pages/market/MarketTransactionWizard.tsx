@@ -18,7 +18,7 @@ import { useToast } from "@/hooks/use-toast";
 import { readApiErrorEnvelope } from "@/lib/queryClient";
 import { formatInr } from "@/lib/formatInr";
 import { formatInrPdf } from "@shared/format-inr";
-import { downloadIomsReceiptPdf } from "@/lib/downloadIomsReceiptPdf";
+import { downloadIomsReceiptPdf, openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { parseIndianMobile10Digits } from "@shared/india-validation";
 import {
   MARKET_TRANSACTION_CASES,
@@ -28,6 +28,8 @@ import {
   type MarketTransactionWizardInput,
 } from "@shared/market-transaction-cases";
 import { CASE_E_SD_ACCOUNTING_HEAD, parseCaseESdConfig } from "@shared/case-e-security-deposit";
+import { formatBankWithBranch } from "@shared/dues-counter-payment";
+import { BankSelect } from "@/components/payments/PaymentPreferenceForm";
 import { localCalendarYmd, localClockHm } from "@shared/premises-allocation";
 import {
   ArrowLeft,
@@ -187,6 +189,7 @@ export default function MarketTransactionWizard() {
   const [paymentMode, setPaymentMode] = useState("Cash");
   const [chequeNo, setChequeNo] = useState("");
   const [bankName, setBankName] = useState("");
+  const [branchName, setBranchName] = useState("");
   const [chequeDate, setChequeDate] = useState("");
   const [utrNo, setUtrNo] = useState("");
   const [transactionNo, setTransactionNo] = useState<string | null>(null);
@@ -495,6 +498,46 @@ export default function MarketTransactionWizard() {
     enabled: Boolean(advancePayerLicenceId) && !meta.usesSecurityDeposit,
   });
 
+  /** Selected licence for displaying License Details & Permitted Commodities on Step 3. */
+  const selectedLicenceIdForCommodities = useMemo(() => {
+    if (traderLicenceId.trim()) return traderLicenceId.trim();
+    if (caseType === "D" && receiverTraderLicenceId.trim()) return receiverTraderLicenceId.trim();
+    return "";
+  }, [traderLicenceId, caseType, receiverTraderLicenceId]);
+
+  const { data: selectedLicenceDetail } = useQuery<{
+    id: string;
+    licenceNo?: string | null;
+    firmName?: string | null;
+    lmLicenseClass?: string | null;
+    commodities?: string[] | null;
+  }>({
+    queryKey: ["/api/ioms/traders/licences", selectedLicenceIdForCommodities, "commodities-info"],
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/ioms/traders/licences/${encodeURIComponent(selectedLicenceIdForCommodities)}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) throw new Error("Failed to load trader licence");
+      return res.json();
+    },
+    enabled: Boolean(selectedLicenceIdForCommodities),
+  });
+
+  const registeredCommodityNames = useMemo(() => {
+    const raw = selectedLicenceDetail?.commodities;
+    if (!Array.isArray(raw)) return [] as string[];
+    return raw.map((c) => String(c ?? "").trim()).filter(Boolean);
+  }, [selectedLicenceDetail?.commodities]);
+
+  const sortedCommodities = useMemo(() => {
+    if (registeredCommodityNames.length === 0) return commodities;
+    const permittedSet = new Set(registeredCommodityNames.map((n) => n.toLowerCase()));
+    const permitted = commodities.filter((c) => permittedSet.has(c.name.trim().toLowerCase()));
+    const others = commodities.filter((c) => !permittedSet.has(c.name.trim().toLowerCase()));
+    return [...permitted, ...others];
+  }, [commodities, registeredCommodityNames]);
+
   const advanceLicenceValid =
     String(advancePayerLicence?.status ?? "").trim().toLowerCase() === "active";
 
@@ -675,8 +718,11 @@ export default function MarketTransactionWizard() {
     mutationFn: async () => {
       if (partyValidation) throw new Error(partyValidation);
       if (commoditiesValidation) throw new Error(commoditiesValidation);
-      if (paymentMode === "Cheque" && (!chequeNo.trim() || !bankName.trim() || !chequeDate.trim())) {
-        throw new Error("Cheque number, bank, and cheque date are required.");
+      if (
+        paymentMode === "Cheque" &&
+        (!chequeNo.trim() || !bankName.trim() || !branchName.trim() || !chequeDate.trim())
+      ) {
+        throw new Error("Cheque number, bank name, branch name, and cheque date are required.");
       }
       if (paymentMode === "Online" && !utrNo.trim()) {
         throw new Error("UTR / reference is required for online payment.");
@@ -700,9 +746,10 @@ export default function MarketTransactionWizard() {
 
       const paymentDetail: Record<string, string> = {};
       if (paymentMode === "Cheque") {
-        paymentDetail.chequeNo = chequeNo;
-        paymentDetail.bankName = bankName;
-        paymentDetail.chequeDate = chequeDate;
+        paymentDetail.chequeNo = chequeNo.trim();
+        paymentDetail.bankName = formatBankWithBranch(bankName, branchName);
+        paymentDetail.branchName = branchName.trim();
+        paymentDetail.chequeDate = chequeDate.trim();
       }
       if (paymentMode === "Online") paymentDetail.utrNo = utrNo;
 
@@ -735,6 +782,9 @@ export default function MarketTransactionWizard() {
       setReceiptResult({ receiptId: data.receiptId, receiptNo: data.receiptNo });
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/market/transaction-wizard"] });
       toast({ title: "Transaction submitted", description: `Recorded with receipt ${data.receiptNo}` });
+      if (data.receiptId) {
+        openIomsReceiptPdfInBrowser(data.receiptId);
+      }
     },
     onError: (e: Error) => toast({ title: "Submit failed", description: e.message, variant: "destructive" }),
   });
@@ -1217,36 +1267,75 @@ export default function MarketTransactionWizard() {
       )}
 
       {step === "commodities" && (
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between gap-3 flex-wrap">
-            <CardTitle className="flex items-center gap-2">
-              <Package className="h-5 w-5" />
-              Commodities
-            </CardTitle>
-            <Button
-              type="button"
-              size="sm"
-              className="bg-[#0D6EFD] hover:bg-[#0b5ed7] text-white"
-              onClick={() => setLines((p) => [...p, emptyLine()])}
-            >
-              <Plus className="h-4 w-4 mr-1" />
-              Add line
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {lines.map((line, idx) => (
-              <div key={line.key} className="grid gap-3 sm:grid-cols-6 border rounded-md p-3">
-                <div className="space-y-1 sm:col-span-2">
-                  <Label>Commodity {idx + 1}</Label>
-                  <Select value={line.commodityId || undefined} onValueChange={(v) => onCommodityPick(line.key, v)}>
-                    <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                    <SelectContent>
-                      {commodities.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+        <div className="space-y-4">
+          {selectedLicenceDetail && (
+            <div className="rounded-md border border-primary/25 bg-primary/5 p-4 text-sm space-y-2">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-foreground">License No.:</span>
+                  <span className="font-mono font-medium">
+                    {selectedLicenceDetail.licenceNo?.trim() || selectedLicenceDetail.id}
+                  </span>
+                  {selectedLicenceDetail.lmLicenseClass?.trim() ? (
+                    <Badge variant="default" className="text-xs">
+                      {selectedLicenceDetail.lmLicenseClass.trim()}
+                    </Badge>
+                  ) : null}
                 </div>
+                <div>
+                  <span className="font-semibold text-foreground">Name:</span>{" "}
+                  <span>{selectedLicenceDetail.firmName?.trim() || "—"}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-foreground">Commodities Permitted / Registered:</span>{" "}
+                  <span>
+                    {registeredCommodityNames.length > 0
+                      ? registeredCommodityNames.join(", ")
+                      : "No registered commodities found"}
+                  </span>
+                </div>
+              </div>
+              <div className="pt-1 border-t border-primary/15 text-xs text-primary/90 leading-relaxed">
+                <p className="font-semibold">IMPORTANT NOTE:</p>
+                <p>
+                  If the trader is trading in any commodities that are not included in the displayed
+                  registered/permitted commodity list, the details of such commodities must be communicated to
+                  the Inspection Section for verification and necessary updates.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-3 flex-wrap">
+              <CardTitle className="flex items-center gap-2">
+                <Package className="h-5 w-5" />
+                Commodities
+              </CardTitle>
+              <Button
+                type="button"
+                size="sm"
+                className="bg-[#0D6EFD] hover:bg-[#0b5ed7] text-white"
+                onClick={() => setLines((p) => [...p, emptyLine()])}
+              >
+                <Plus className="h-4 w-4 mr-1" />
+                Add line
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {lines.map((line, idx) => (
+                <div key={line.key} className="grid gap-3 sm:grid-cols-6 border rounded-md p-3">
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label>Commodity {idx + 1}</Label>
+                    <Select value={line.commodityId || undefined} onValueChange={(v) => onCommodityPick(line.key, v)}>
+                      <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                      <SelectContent>
+                        {sortedCommodities.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 <div className="space-y-1">
                   <Label>Qty</Label>
                   <Input type="number" value={line.quantity} onChange={(e) => updateLine(line.key, { quantity: e.target.value })} />
@@ -1305,10 +1394,49 @@ export default function MarketTransactionWizard() {
             ) : null}
           </CardContent>
         </Card>
+        </div>
       )}
 
       {step === "payment" && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="space-y-4">
+          {selectedLicenceDetail && (
+            <div className="rounded-md border border-primary/25 bg-primary/5 p-4 text-sm space-y-2">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-foreground">License No.:</span>
+                  <span className="font-mono font-medium">
+                    {selectedLicenceDetail.licenceNo?.trim() || selectedLicenceDetail.id}
+                  </span>
+                  {selectedLicenceDetail.lmLicenseClass?.trim() ? (
+                    <Badge variant="default" className="text-xs">
+                      {selectedLicenceDetail.lmLicenseClass.trim()}
+                    </Badge>
+                  ) : null}
+                </div>
+                <div>
+                  <span className="font-semibold text-foreground">Name:</span>{" "}
+                  <span>{selectedLicenceDetail.firmName?.trim() || "—"}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-foreground">Commodities Permitted / Registered:</span>{" "}
+                  <span>
+                    {registeredCommodityNames.length > 0
+                      ? registeredCommodityNames.join(", ")
+                      : "No registered commodities found"}
+                  </span>
+                </div>
+              </div>
+              <div className="pt-1 border-t border-primary/15 text-xs text-primary/90 leading-relaxed">
+                <p className="font-semibold">IMPORTANT NOTE:</p>
+                <p>
+                  If the trader is trading in any commodities that are not included in the displayed
+                  registered/permitted commodity list, the details of such commodities must be communicated to
+                  the Inspection Section for verification and necessary updates.
+                </p>
+              </div>
+            </div>
+          )}
+          <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -1455,9 +1583,38 @@ export default function MarketTransactionWizard() {
               </div>
               {paymentMode === "Cheque" && (
                 <>
-                  <div className="space-y-1"><Label>Cheque no.</Label><Input value={chequeNo} onChange={(e) => setChequeNo(e.target.value)} /></div>
-                  <div className="space-y-1"><Label>Bank</Label><Input value={bankName} onChange={(e) => setBankName(e.target.value)} /></div>
-                  <div className="space-y-1"><Label>Cheque date</Label><Input type="date" value={chequeDate} onChange={(e) => setChequeDate(e.target.value)} /></div>
+                  <div className="space-y-1">
+                    <Label>
+                      Cheque no. <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      value={chequeNo}
+                      onChange={(e) => setChequeNo(e.target.value)}
+                      placeholder="Enter cheque number"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>
+                      Bank Name <span className="text-destructive">*</span>
+                    </Label>
+                    <BankSelect value={bankName} onChange={setBankName} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>
+                      Branch Name <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      value={branchName}
+                      onChange={(e) => setBranchName(e.target.value)}
+                      placeholder="Enter branch name"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label>
+                      Cheque date <span className="text-destructive">*</span>
+                    </Label>
+                    <Input type="date" value={chequeDate} onChange={(e) => setChequeDate(e.target.value)} />
+                  </div>
                 </>
               )}
               {paymentMode === "Online" && (
@@ -1517,6 +1674,7 @@ export default function MarketTransactionWizard() {
               </Button>
             </CardContent>
           </Card>
+          </div>
         </div>
       )}
 

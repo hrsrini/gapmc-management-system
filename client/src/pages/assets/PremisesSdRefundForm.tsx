@@ -16,7 +16,7 @@ import { formatInr } from "@/lib/formatInr";
 import { localCalendarYmd } from "@shared/premises-allocation";
 import { computeSdRefundNet } from "@shared/premises-security-deposit";
 import { Loader2, Plus, Trash2 } from "lucide-react";
-import { downloadIomsReceiptPdf } from "@/lib/downloadIomsReceiptPdf";
+import { downloadIomsReceiptPdf, openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 
 type LicenceOpt = { id: string; firmName: string; yardId: string };
 type EntityOpt = { id: string; name: string; yardId: string; entityCode?: string | null };
@@ -190,12 +190,8 @@ export default function PremisesSdRefundForm() {
     onSuccess: async (row) => {
       queryClient.setQueryData(["/api/ioms/sd-refund-proposals", row.id], row);
       toast({ title: `Status: ${row.status}` });
-      if (row.refundReceiptId && row.refundReceiptNo) {
-        try {
-          await downloadIomsReceiptPdf(row.refundReceiptId, row.refundReceiptNo);
-        } catch {
-          /* ignore */
-        }
+      if (row.refundReceiptId) {
+        openIomsReceiptPdfInBrowser(row.refundReceiptId);
       }
     },
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),

@@ -20,7 +20,7 @@ import { useToast } from "@/hooks/use-toast";
 import { formatInr } from "@/lib/formatInr";
 import { ApiUserError, fetchApiGet, readApiErrorEnvelope } from "@/lib/queryClient";
 import { localCalendarYmd } from "@shared/premises-allocation";
-import { downloadIomsReceiptPdf } from "@/lib/downloadIomsReceiptPdf";
+import { openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { AlertCircle, FileBarChart, RefreshCw, Search, Undo2 } from "lucide-react";
 
 interface EligibleRow {
@@ -249,7 +249,7 @@ export default function CheckPostCaseESdRefund() {
         description: `${result.sdRefundReceiptNo} · ${formatInr(result.sdRefundAmount)} · ${result.routeText} · by ${result.processedByName}`,
       });
       if (result.sdRefundReceiptId) {
-        void downloadIomsReceiptPdf(result.sdRefundReceiptId, result.sdRefundReceiptNo).catch(() => undefined);
+        openIomsReceiptPdfInBrowser(result.sdRefundReceiptId);
       }
       setSelectedId(null);
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/market/transaction-wizard/case-e/refundable"] });

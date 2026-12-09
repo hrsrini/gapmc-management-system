@@ -2,17 +2,17 @@ import { inArray } from "drizzle-orm";
 import { db } from "./db";
 import { yards } from "@shared/db-schema";
 
-/** Receipt register CSV: `DD-MM-YYYY HH:MM:SS` without timezone conversion. */
+/** Receipt register CSV: `DD-MM-YYYY, HH:MM:SS` without timezone conversion. */
 export function formatCreatedAtCsv(iso: string | null | undefined): string {
   if (iso == null || String(iso).trim() === "") return "";
   const t = String(iso).trim();
   const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(t);
   if (m) {
     const sec = m[6] ?? "00";
-    return `${m[3]}-${m[2]}-${m[1]} ${m[4]}:${m[5]}:${sec.padStart(2, "0")}`;
+    return `${m[3]}-${m[2]}-${m[1]}, ${m[4]}:${m[5]}:${sec.padStart(2, "0")}`;
   }
   const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t.slice(0, 10));
-  if (d) return `${d[3]}-${d[2]}-${d[1]} 00:00:00`;
+  if (d) return `${d[3]}-${d[2]}-${d[1]}, 00:00:00`;
   return t;
 }
 

@@ -276,7 +276,7 @@ function ReadOnlyField({ label, value, hint }: { label: string; value: string; h
   );
 }
 
-function BankSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function BankSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const inList = (COMMON_INDIAN_BANKS as readonly string[]).includes(value);
   const selectValue = inList ? value : value ? "Other" : "";
   return (

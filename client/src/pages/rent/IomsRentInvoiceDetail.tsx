@@ -16,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { useYardLabels } from "@/hooks/useYardLabels";
@@ -184,7 +185,7 @@ export default function IomsRentInvoiceDetail() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error((data as { error?: string }).error ?? res.statusText);
-      return data as { receiptNo?: string };
+      return data as { receiptId?: string; receiptNo?: string };
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/ioms/rent/invoices"] });
@@ -195,6 +196,9 @@ export default function IomsRentInvoiceDetail() {
         title: "Payment recorded",
         description: data.receiptNo ? `Receipt ${data.receiptNo}. Invoice marked paid when fully settled.` : "Payment saved.",
       });
+      if (data.receiptId) {
+        openIomsReceiptPdfInBrowser(data.receiptId);
+      }
     },
     onError: (e: Error) => toast({ title: "Payment failed", description: e.message, variant: "destructive" }),
   });

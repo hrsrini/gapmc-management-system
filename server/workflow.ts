@@ -20,39 +20,28 @@ export function hasAnyRole(user: AuthUser | undefined, tiers: string[]): boolean
   return Boolean(user?.roles?.some((r) => tiers.includes(r.tier)));
 }
 
-/** BR-WF-01: same user must not act as DV on own DO work, nor DA on own DO/DV work (ADMIN exempt). */
+/**
+ * DO/DV/DA segregation check (relaxed): employees assigned multiple roles (DO, DV, DA)
+ * are permitted to perform workflow transitions under their assigned roles; the audit trail
+ * records the acting user for each step.
+ */
 export function assertSegregationDoDvDa(
   user: AuthUser | undefined,
-  record: { doUser?: string | null; dvUser?: string | null; daUser?: string | null },
-  flags: { setDvUser?: boolean; setDaUser?: boolean }
+  _record: { doUser?: string | null; dvUser?: string | null; daUser?: string | null },
+  _flags: { setDvUser?: boolean; setDaUser?: boolean }
 ): { ok: true } | { ok: false; error: string } {
   if (!user?.id) return { ok: false, error: "Not authenticated" };
-  if (hasRole(user, ADMIN)) return { ok: true };
-  const uid = user.id;
-  if (flags.setDvUser && record.doUser === uid) {
-    return { ok: false, error: "Same user cannot verify (DV) a record they originated (DO)." };
-  }
-  if (flags.setDaUser && (record.doUser === uid || record.dvUser === uid)) {
-    return { ok: false, error: "Same user cannot approve (DA) a record they originated or verified." };
-  }
   return { ok: true };
 }
 
 /**
- * BR-WF-01 (record shape): DO, DV, and DA user ids on the same record must be pairwise distinct when set.
- * Use on PUT where clients may set doUser/dvUser/daUser directly (ADMIN exempt).
+ * Record-shape DO/DV/DA separation check (relaxed): same user may appear across DO/DV/DA
+ * when assigned multiple roles.
  */
 export function assertRecordDoDvDaSeparation(
-  user: AuthUser | undefined,
-  record: { doUser?: string | null; dvUser?: string | null; daUser?: string | null }
+  _user: AuthUser | undefined,
+  _record: { doUser?: string | null; dvUser?: string | null; daUser?: string | null }
 ): { ok: true } | { ok: false; error: string } {
-  if (hasRole(user, ADMIN)) return { ok: true };
-  const d = record.doUser;
-  const v = record.dvUser;
-  const a = record.daUser;
-  if (d && v && d === v) return { ok: false, error: "DO and DV cannot be the same user on one record." };
-  if (d && a && d === a) return { ok: false, error: "DO and DA cannot be the same user on one record." };
-  if (v && a && v === a) return { ok: false, error: "DV and DA cannot be the same user on one record." };
   return { ok: true };
 }
 

@@ -33,6 +33,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatInr } from "@/lib/formatInr";
 import { useToast } from "@/hooks/use-toast";
+import { openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { useAuth } from "@/context/AuthContext";
 import { useYardLabels } from "@/hooks/useYardLabels";
 import { PaymentPreferenceForm } from "@/components/payments/PaymentPreferenceForm";
@@ -310,6 +311,9 @@ export default function RentLedger() {
         title: "Payment recorded",
         description: `${data.receiptNo}${data.ledgerMessages?.length ? ` — ${data.ledgerMessages.join(" ")}` : ""}`,
       });
+      if (data.receiptId) {
+        openIomsReceiptPdfInBrowser(data.receiptId);
+      }
     },
     onError: (e: unknown) => {
       toast({

@@ -13,6 +13,7 @@ export function format(d: Date, pattern: string): string {
   const d_ = d.getDate();
   const H = d.getHours();
   const m = d.getMinutes();
+  const sec = d.getSeconds();
 
   // Replace quoted literals with a placeholder, then restore after token replace
   const literals: string[] = [];
@@ -27,7 +28,8 @@ export function format(d: Date, pattern: string): string {
     .replace(/\bMM\b/g, pad(M + 1))
     .replace(/\bdd\b/g, pad(d_))
     .replace(/HH/g, pad(H))
-    .replace(/mm/g, pad(m));
+    .replace(/mm/g, pad(m))
+    .replace(/ss/g, pad(sec));
 
   literals.forEach((lit, i) => {
     s = s.replace(`\x00${i}\x00`, lit);
@@ -42,11 +44,11 @@ export function formatDisplayDate(d: Date | string): string {
   return format(dt, 'dd-MM-yyyy');
 }
 
-/** User-facing date-time (DD-MM-YYYY HH:mm, 24h). */
+/** User-facing date-time (DD-MM-YYYY, HH:mm:ss, 24h). */
 export function formatDisplayDateTime(d: Date | string): string {
   const dt = typeof d === 'string' ? new Date(d) : d;
   if (Number.isNaN(dt.getTime())) return typeof d === 'string' ? d : '';
-  return format(dt, 'dd-MM-yyyy HH:mm');
+  return format(dt, 'dd-MM-yyyy, HH:mm:ss');
 }
 
 /** Format ISO-like API strings for tables (date vs date-time). */

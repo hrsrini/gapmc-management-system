@@ -17,7 +17,7 @@ import {
   validatePaymentPreference,
   type PaymentPreferenceValue,
 } from "@/lib/duesCounterPayment";
-import { downloadIomsReceiptPdf } from "@/lib/downloadIomsReceiptPdf";
+import { openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { useAuth } from "@/context/AuthContext";
 import { Loader2 } from "lucide-react";
 import { localCalendarYmd } from "@shared/premises-allocation";
@@ -211,10 +211,8 @@ export default function PremisesSecurityDepositCollect() {
             String(q.queryKey[0]).includes("/api/ioms/leave-licence-agreements"),
         });
       }
-      try {
-        await downloadIomsReceiptPdf(r.receiptId, r.receiptNo);
-      } catch {
-        /* ignore */
+      if (r.receiptId) {
+        openIomsReceiptPdfInBrowser(r.receiptId);
       }
     },
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),

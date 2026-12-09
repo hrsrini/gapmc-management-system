@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { useAuth } from "@/context/AuthContext";
 import { useScopedActiveYards } from "@/hooks/useScopedActiveYards";
 import { useYardLabels } from "@/hooks/useYardLabels";
@@ -295,7 +296,8 @@ export default function IomsConsolidatedManualReceiptForm() {
         description: data.receiptNo ? `Receipt ${data.receiptNo}` : "Saved.",
       });
       if (data.receiptId) {
-        setLocation(`/receipts/ioms/${encodeURIComponent(data.receiptId)}?print=1`);
+        openIomsReceiptPdfInBrowser(data.receiptId);
+        setLocation(`/receipts/ioms/${encodeURIComponent(data.receiptId)}`);
       }
     },
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),

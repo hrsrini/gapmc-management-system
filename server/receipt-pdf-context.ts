@@ -434,7 +434,7 @@ function receiptTitle(receipt: ReceiptRow, yardCode: string | null, yardName: st
     return "ADVANCE RENT DEPOSIT RECEIPT";
   }
   const rh = String(receipt.revenueHead ?? "").trim();
-  if (rh === "MarketFee") return marketFeeReceiptTitleForYard(yardCode);
+  if (rh === "MarketFee") return marketFeeReceiptTitleForYard(yardCode, yardName);
   if (rh === "Rent" || rh === "GSTInvoice" || rh === "RentArrearsInterest") {
     return rentReceiptTitleForYard(yardCode, yardName);
   }

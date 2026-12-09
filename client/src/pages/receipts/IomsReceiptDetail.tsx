@@ -106,8 +106,6 @@ interface IomsReceipt {
 export default function IomsReceiptDetail() {
   const { id } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
-  const [searchParams] = useSearchParams();
-  const autoPrintFromQuery = searchParams.get("print") === "1";
   const { can } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -339,14 +337,6 @@ export default function IomsReceiptDetail() {
     if (!id) setLocation("/receipts/ioms");
   }, [id, setLocation]);
 
-  useEffect(() => {
-    if (!receipt || !autoPrintFromQuery || !id) return;
-    const t = setTimeout(() => {
-      window.print();
-      setLocation(`/receipts/ioms/${id}`);
-    }, 500);
-    return () => clearTimeout(t);
-  }, [receipt, autoPrintFromQuery, id, setLocation]);
   if (!id) return null;
   if (isLoading || receipt === undefined) {
     return (

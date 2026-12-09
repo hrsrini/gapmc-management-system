@@ -26,6 +26,7 @@ import { ClientDataGrid } from "@/components/reports/ClientDataGrid";
 import type { ReportTableColumn } from "@/components/reports/ReportDataTable";
 import { TraderLicenceSearchSelect } from "@/components/selects/trader-licence-search-select";
 import { useToast } from "@/hooks/use-toast";
+import { openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { useAuth } from "@/context/AuthContext";
 import { useYardLabels } from "@/hooks/useYardLabels";
 import { useScopedActiveYards } from "@/hooks/useScopedActiveYards";
@@ -173,6 +174,9 @@ export default function AdvanceRentDeposits() {
       setAmount("");
       setAssetId("");
       void qc.invalidateQueries({ queryKey: [listUrl] });
+      if (row.receiptId) {
+        openIomsReceiptPdfInBrowser(row.receiptId);
+      }
       window.location.href = `/rent/ioms/advance-deposits/${row.id}`;
     },
     onError: (e: Error) => toast({ title: "Failed", description: e.message, variant: "destructive" }),

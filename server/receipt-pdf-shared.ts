@@ -119,11 +119,32 @@ export function rentReceiptTitleForYard(yardCode: string | null | undefined, yar
   return "Rent Receipt";
 }
 
-export function marketFeeReceiptTitleForYard(yardCode: string | null | undefined): string {
+export function marketFeeReceiptTitleForYard(
+  yardCode: string | null | undefined,
+  yardName?: string | null,
+): string {
   const override = process.env.RECEIPT_PDF_MARKET_FEE_TITLE?.trim();
   if (override) return override;
+  const name = String(yardName ?? "").trim();
+  if (name) return `${name} - Market Fee Receipt`;
   const code = String(yardCode ?? "").trim();
   return code ? `${code.toUpperCase()} - Market Fee Receipt` : "Market Fee Receipt";
+}
+
+/** Format receipt generation timestamp as `DD-MM-YYYY, HH:MM:SS` in IST timezone. */
+export function formatReceiptGeneratedOnTimestamp(d: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+  return `${get("day")}-${get("month")}-${get("year")}, ${get("hour")}:${get("minute")}:${get("second")}`;
 }
 
 /** Manual / miscellaneous IOMS receipts (non-rent, non-market-fee). */

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
+import { openIomsReceiptPdfInBrowser } from "@/lib/downloadIomsReceiptPdf";
 import { useAuth } from "@/context/AuthContext";
 import { AlertCircle, Wallet, CheckCircle } from "lucide-react";
 import { ClientDataGrid } from "@/components/reports/ClientDataGrid";
@@ -324,10 +325,17 @@ export default function OutstandingDues() {
         const msg = (data as { message?: string; error?: string }).message ?? (data as { error?: string }).error;
         throw new Error(msg ?? res.statusText);
       }
-      return { kind: "market" as const, receiptNo: (data as { receiptNo?: string }).receiptNo ?? "" };
+      return {
+        kind: "market" as const,
+        receiptId: (data as { receiptId?: string }).receiptId ?? "",
+        receiptNo: (data as { receiptNo?: string }).receiptNo ?? "",
+      };
     },
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: [duesUrl] });
+      if (r.receiptId) {
+        openIomsReceiptPdfInBrowser(r.receiptId);
+      }
       const receiptHref =
         r.kind === "rent" && "receiptId" in r && r.receiptId
           ? `/receipts/ioms/${encodeURIComponent(r.receiptId)}`

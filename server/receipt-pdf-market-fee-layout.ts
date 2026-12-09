@@ -11,7 +11,11 @@ import {
 } from "@shared/market-fee-receipt-pdf";
 import { pdfSafeText } from "./pdf-safe-text";
 import type { ReceiptPdfLayoutContext } from "./receipt-pdf-context";
-import { formatReceiptAmountCell, formatReceiptTotalLine } from "./receipt-pdf-shared";
+import {
+  formatReceiptAmountCell,
+  formatReceiptGeneratedOnTimestamp,
+  formatReceiptTotalLine,
+} from "./receipt-pdf-shared";
 import { drawReceiptAmountText } from "./receipt-pdf-rupee-font";
 
 type PdfDoc = InstanceType<typeof PDFDocument>;
@@ -507,6 +511,11 @@ export function drawMarketFeeGaplmbReceiptSlip(
     const sigW = innerW * 0.58;
     const boardLineY =
       baseOfficerY + OFFICER_LINE_H + SIGNATURE_STAMP_GAP + BOARD_LINE_DROP - SIGNATURE_LINES_UP;
+    const compactUsernameY = Math.min(
+      boardLineY + BOARD_LINE_H + (opts.signatoryName?.trim() ? 18 : 12),
+      slipBottom - 20,
+    );
+    const generatedOnY = compactUsernameY + 10;
 
     doc.font("Helvetica").fontSize(7);
     doc.text(pdfSafeText("Officer Incharge"), sigX, officerLineY, {
@@ -521,21 +530,29 @@ export function drawMarketFeeGaplmbReceiptSlip(
       boardLineY,
       { width: sigW, align: "right", lineBreak: false },
     );
-    doc.font("Helvetica").fontSize(7.5);
-    doc.text(pdfSafeText(`Username : ${ctx.generatedByUsername}`), sigX, usernameY, {
-      width: sigW,
-      align: "right",
-      lineBreak: false,
-    });
     if (opts.signatoryName?.trim()) {
-      doc.fontSize(6.5).fillColor("#444");
-      doc.text(pdfSafeText(opts.signatoryName.trim()), sigX, usernameY - 11, {
+      doc.font("Helvetica").fontSize(6.5).fillColor("#444");
+      doc.text(pdfSafeText(opts.signatoryName.trim()), sigX, compactUsernameY - 9, {
         width: sigW,
         align: "right",
         lineBreak: false,
       });
       doc.fillColor("#000");
     }
+    doc.font("Helvetica").fontSize(7.5);
+    doc.text(pdfSafeText(`Username : ${ctx.generatedByUsername}`), sigX, compactUsernameY, {
+      width: sigW,
+      align: "right",
+      lineBreak: false,
+    });
+    doc.font("Helvetica").fontSize(6.5).fillColor("#444");
+    doc.text(
+      pdfSafeText(`Receipt Generated On: ${formatReceiptGeneratedOnTimestamp()}`),
+      sigX,
+      generatedOnY,
+      { width: sigW, align: "right", lineBreak: false },
+    );
+    doc.fillColor("#000");
   } else {
     doc.font("Helvetica-Bold").fontSize(8).fillColor("#b45309");
     doc.text(

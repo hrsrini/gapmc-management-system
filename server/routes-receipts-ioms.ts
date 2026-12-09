@@ -654,8 +654,12 @@ export function registerReceiptsIomsRoutes(app: Express) {
         duplicateLabel: isDuplicate ? "DUPLICATE" : null,
       });
       const safeName = row.receiptNo.replace(/[^\w.-]+/g, "_");
+      const inline = req.query.inline === "1" || req.query.inline === "true";
       res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `attachment; filename="receipt-${safeName}.pdf"`);
+      res.setHeader(
+        "Content-Disposition",
+        `${inline ? "inline" : "attachment"}; filename="receipt-${safeName}.pdf"`,
+      );
       res.send(pdf);
     } catch (e) {
       console.error("IOMS receipt PDF failed", req.params.id, e);
