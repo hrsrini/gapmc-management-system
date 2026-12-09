@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { useLocation } from 'wouter';
 import { useAuth } from '@/context/AuthContext';
+import AccessDenied from '@/pages/AccessDenied';
+import { getMenuKeysForRoutePath } from '@shared/menu-links';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -15,7 +17,7 @@ export function ProtectedRoute({
   allowForcePasswordChange = false,
   allowLocationSelection = false,
 }: ProtectedRouteProps) {
-  const { isAuthenticated, isLoading, user } = useAuth();
+  const { isAuthenticated, isLoading, user, canAccessMenu, canMenuAction } = useAuth();
   const [location, setLocation] = useLocation();
 
   const mustChangePassword =
@@ -106,6 +108,21 @@ export function ProtectedRoute({
         </div>
       </div>
     );
+  }
+
+  // M-10 Direct URL Access Enforcement:
+  // If menu-level permissions are active and this URL maps to controlled menu link(s),
+  // require BOTH Menu Access AND Read permission (per FRD Section 8 & 9).
+  const isAdmin = Boolean(user?.isAdmin) || Boolean((user?.roles ?? []).some((r) => r.tier === 'ADMIN'));
+  if (!isAdmin && user?.menuPermissionsActive) {
+    const matchedMenuKeys = getMenuKeysForRoutePath(location);
+    if (matchedMenuKeys.length > 0) {
+      const hasMenu = matchedMenuKeys.some((k) => canAccessMenu(k));
+      const hasRead = matchedMenuKeys.some((k) => canMenuAction(k, 'Read'));
+      if (!hasMenu || !hasRead) {
+        return <AccessDenied />;
+      }
+    }
   }
 
   return <>{children}</>;

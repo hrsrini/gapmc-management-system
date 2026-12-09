@@ -84,6 +84,8 @@ function authUserToJson(u: AuthUser) {
     roles: u.roles,
     yardIds: u.yardIds,
     permissions: u.permissions,
+    menuPermissions: u.menuPermissions ?? {},
+    menuPermissionsActive: u.menuPermissionsActive === true,
     forcePasswordChange: u.forcePasswordChange === true,
     force_password_change: u.forcePasswordChange === true,
     isAdmin: u.isAdmin === true,

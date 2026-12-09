@@ -294,6 +294,22 @@ export const rolePermissions = gapmc.table(
   (t) => [primaryKey({ columns: [t.roleId, t.permissionId] })]
 );
 
+export const roleMenuPermissions = gapmc.table(
+  "role_menu_permissions",
+  {
+    roleId: text("role_id").notNull(),
+    menuKey: text("menu_key").notNull(),
+    canMenuAccess: boolean("can_menu_access").notNull().default(false),
+    canRead: boolean("can_read").notNull().default(false),
+    canCreate: boolean("can_create").notNull().default(false),
+    canUpdate: boolean("can_update").notNull().default(false),
+    canDelete: boolean("can_delete").notNull().default(false),
+    canApprove: boolean("can_approve").notNull().default(false),
+    updatedAt: text("updated_at"),
+  },
+  (t) => [primaryKey({ columns: [t.roleId, t.menuKey] })]
+);
+
 export const userYards = gapmc.table(
   "user_yards",
   {

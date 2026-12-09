@@ -17,6 +17,7 @@ import {
   auditLog,
   permissions,
   rolePermissions,
+  roleMenuPermissions,
   expenditureHeads,
   tallyLedgers,
   measurementUnits,
@@ -30,6 +31,7 @@ import {
   type SystemConfigKey,
 } from "@shared/system-config-defaults";
 import { SIDEBAR_MENU_VISIBILITY_PAGE_HREF } from "@shared/nav-sidebar-hidden";
+import { MENU_LINKS, MENU_LINK_BY_KEY } from "@shared/menu-links";
 import { getMergedSystemConfig } from "./system-config";
 import { getDataRetentionSummary } from "./data-retention-audit";
 import { writeAuditLog } from "./audit";
@@ -900,6 +902,99 @@ export function registerAdminRoutes(app: Express) {
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to remove permission from role");
+    }
+  });
+
+  // ----- Menu-Link & Action-Level Permissions (M-10 Enhanced Matrix) -----
+  app.get("/api/admin/menu-links", async (_req, res) => {
+    res.json(MENU_LINKS);
+  });
+
+  app.get("/api/admin/role-menu-permissions", async (_req, res) => {
+    try {
+      const list = await db.select().from(roleMenuPermissions);
+      res.json(list);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to fetch role menu permissions");
+    }
+  });
+
+  app.put("/api/admin/role-menu-permissions", async (req, res) => {
+    try {
+      const roleId = String(req.body?.roleId ?? "").trim();
+      const menuKey = String(req.body?.menuKey ?? "").trim();
+      if (!roleId || !menuKey) {
+        return sendApiError(res, 400, "ADMIN_MENU_PERM_FIELDS", "roleId and menuKey are required");
+      }
+      if (!MENU_LINK_BY_KEY[menuKey]) {
+        return sendApiError(res, 400, "ADMIN_MENU_PERM_INVALID_KEY", `Unknown menuKey: ${menuKey}`);
+      }
+
+      const [existing] = await db
+        .select()
+        .from(roleMenuPermissions)
+        .where(and(eq(roleMenuPermissions.roleId, roleId), eq(roleMenuPermissions.menuKey, menuKey)))
+        .limit(1);
+
+      const nextRow = {
+        roleId,
+        menuKey,
+        canMenuAccess:
+          typeof req.body?.canMenuAccess === "boolean"
+            ? req.body.canMenuAccess
+            : (existing?.canMenuAccess ?? false),
+        canRead:
+          typeof req.body?.canRead === "boolean"
+            ? req.body.canRead
+            : (existing?.canRead ?? false),
+        canCreate:
+          typeof req.body?.canCreate === "boolean"
+            ? req.body.canCreate
+            : (existing?.canCreate ?? false),
+        canUpdate:
+          typeof req.body?.canUpdate === "boolean"
+            ? req.body.canUpdate
+            : (existing?.canUpdate ?? false),
+        canDelete:
+          typeof req.body?.canDelete === "boolean"
+            ? req.body.canDelete
+            : (existing?.canDelete ?? false),
+        canApprove:
+          typeof req.body?.canApprove === "boolean"
+            ? req.body.canApprove
+            : (existing?.canApprove ?? false),
+        updatedAt: now(),
+      };
+
+      await db
+        .insert(roleMenuPermissions)
+        .values(nextRow)
+        .onConflictDoUpdate({
+          target: [roleMenuPermissions.roleId, roleMenuPermissions.menuKey],
+          set: {
+            canMenuAccess: nextRow.canMenuAccess,
+            canRead: nextRow.canRead,
+            canCreate: nextRow.canCreate,
+            canUpdate: nextRow.canUpdate,
+            canDelete: nextRow.canDelete,
+            canApprove: nextRow.canApprove,
+            updatedAt: nextRow.updatedAt,
+          },
+        });
+
+      writeAuditLog(req, {
+        module: "M-10",
+        action: "UpdateRoleMenuPermission",
+        recordId: `${roleId}:${menuKey}`,
+        beforeValue: existing ?? null,
+        afterValue: nextRow,
+      }).catch((e) => console.error("Audit log failed:", e));
+
+      res.json(nextRow);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to update role menu permission");
     }
   });
 

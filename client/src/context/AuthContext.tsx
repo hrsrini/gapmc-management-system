@@ -1,6 +1,12 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
 import { useLocation } from 'wouter';
 import { AUTH_401_EVENT } from '@/lib/queryClient';
+import {
+  MENU_LINK_BY_KEY,
+  actionToFlagKey,
+  getMenuKeysForRoutePath,
+  type MenuLinkPermissionFlags,
+} from '@shared/menu-links';
 
 export type LoginLocationOption = {
   id: string;
@@ -22,6 +28,9 @@ export interface AuthUser {
   yardIds?: string[];
   /** Resolved from role_permissions via assigned roles; used for permission-based access. */
   permissions?: { module: string; action: string }[];
+  /** Resolved from role_menu_permissions (M-10 menu-link level access + actions). */
+  menuPermissions?: Record<string, MenuLinkPermissionFlags>;
+  menuPermissionsActive?: boolean;
   /** Must change password before using the app. */
   forcePasswordChange?: boolean;
   isAdmin?: boolean;
@@ -101,6 +110,11 @@ function authUserFromApiPayload(raw: unknown): AuthUser | null {
     roles: u.roles as AuthUser['roles'],
     yardIds: u.yardIds as AuthUser['yardIds'],
     permissions: u.permissions as AuthUser['permissions'],
+    menuPermissions:
+      u.menuPermissions && typeof u.menuPermissions === 'object'
+        ? (u.menuPermissions as Record<string, MenuLinkPermissionFlags>)
+        : undefined,
+    menuPermissionsActive: u.menuPermissionsActive === true,
     // ADMIN is exempt from mandatory password-change gating.
     forcePasswordChange:
       !isAdmin &&
@@ -139,6 +153,10 @@ interface AuthContextType {
   user: AuthUser | null;
   /** True if user has ADMIN role or has the given module:action in permissions. */
   can: (module: string, action: PermissionAction) => boolean;
+  /** True if user has Menu Link Access for the given menuKey (or ADMIN). */
+  canAccessMenu: (menuKey: string) => boolean;
+  /** True if user has BOTH Menu Link Access AND the given functional action for menuKey (or ADMIN). */
+  canMenuAction: (menuKey: string, action: PermissionAction) => boolean;
   /** `identifier` may be email address or username (case-insensitive). */
   login: (identifier: string, password: string, mfaCode?: string) => Promise<LoginResult>;
   logout: () => Promise<void>;
@@ -156,7 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
 
   useEffect(() => {
     let cancelled = false;
@@ -335,14 +353,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const can = useCallback((module: string, action: PermissionAction): boolean => {
     if (!user) return false;
-    const isAdmin = user.roles?.some((r) => r.tier === 'ADMIN');
+    const isAdmin = user.isAdmin === true || Boolean(user.roles?.some((r) => r.tier === 'ADMIN'));
     if (isAdmin) return true;
+    // When M-10 menu-link permissions are active and the current route maps to controlled
+    // menu link(s) in this module, enforce that specific screen's Menu Access + Action permission.
+    if (user.menuPermissionsActive) {
+      const routeKeys = getMenuKeysForRoutePath(location).filter(
+        (k) => MENU_LINK_BY_KEY[k]?.module === module,
+      );
+      if (routeKeys.length > 0) {
+        const flagKey = actionToFlagKey(action);
+        return routeKeys.some((k) => {
+          const flags = user.menuPermissions?.[k];
+          return Boolean(flags?.canMenuAccess && flags[flagKey]);
+        });
+      }
+    }
     return Boolean(user.permissions?.some((p) => p.module === module && p.action === action));
-  }, [user]);
+  }, [user, location]);
+
+  const canAccessMenu = useCallback((menuKey: string): boolean => {
+    if (!user) return false;
+    if (user.isAdmin || user.roles?.some((r) => r.tier === 'ADMIN')) return true;
+    if (!user.menuPermissionsActive) {
+      const def = MENU_LINK_BY_KEY[menuKey];
+      return def ? can(def.module, 'Read') : false;
+    }
+    return Boolean(user.menuPermissions?.[menuKey]?.canMenuAccess);
+  }, [user, can]);
+
+  const canMenuAction = useCallback((menuKey: string, action: PermissionAction): boolean => {
+    if (!user) return false;
+    if (user.isAdmin || user.roles?.some((r) => r.tier === 'ADMIN')) return true;
+    if (!user.menuPermissionsActive) {
+      const def = MENU_LINK_BY_KEY[menuKey];
+      return def ? can(def.module, action) : false;
+    }
+    const flags = user.menuPermissions?.[menuKey];
+    if (!flags || !flags.canMenuAccess) return false;
+    return Boolean(flags[actionToFlagKey(action)]);
+  }, [user, can]);
 
   return (
     <AuthContext.Provider
-      value={{ isAuthenticated, isLoading, user, can, login, logout, refreshUser, setActiveLoginLocation }}
+      value={{
+        isAuthenticated,
+        isLoading,
+        user,
+        can,
+        canAccessMenu,
+        canMenuAction,
+        login,
+        logout,
+        refreshUser,
+        setActiveLoginLocation,
+      }}
     >
       {children}
     </AuthContext.Provider>

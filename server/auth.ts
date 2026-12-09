@@ -6,7 +6,15 @@ import type { Request, Response, NextFunction } from "express";
 import { sendApiError } from "./api-errors";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "./db";
-import { users, employees, userRoles, roles, userYards, rolePermissions, permissions, yards } from "@shared/db-schema";
+import { users, employees, userRoles, roles, userYards, rolePermissions, permissions, roleMenuPermissions, yards } from "@shared/db-schema";
+import {
+  MENU_LINKS,
+  MENU_LINK_BY_KEY,
+  actionToFlagKey,
+  getMenuKeysForApiPath,
+  type MenuLinkPermissionFlags,
+  type MenuPermissionAction,
+} from "@shared/menu-links";
 import { ensureEmployeeRecordForUser } from "./ensure-user-employee";
 import { getMergedSystemConfig } from "./system-config";
 import {
@@ -27,6 +35,10 @@ export interface AuthUser {
   yardIds: string[];
   /** Resolved from role_permissions + permissions; used for permission checks. */
   permissions: { module: string; action: string }[];
+  /** Resolved from role_menu_permissions (M-10 menu-link level access + actions). */
+  menuPermissions: Record<string, MenuLinkPermissionFlags>;
+  /** True when menu-link level permissions are active for this user (table populated). */
+  menuPermissionsActive: boolean;
   /** Must change password before using the app (first login / reset / migration). */
   forcePasswordChange: boolean;
   /** True when any role tier is ADMIN. */
@@ -152,21 +164,81 @@ export async function loadAuthUser(userId: string): Promise<AuthUser | null> {
   const isAdmin = roleRows.some((r) => r.tier === "ADMIN");
 
   let permList: { module: string; action: string }[] = [];
+  const menuPerms: Record<string, MenuLinkPermissionFlags> = {};
+  let menuPermissionsActive = false;
+
   if (isAdmin) {
     const allPerms = await db.select({ module: permissions.module, action: permissions.action }).from(permissions);
     permList = allPerms.map((p) => ({ module: p.module, action: p.action }));
+    for (const link of MENU_LINKS) {
+      menuPerms[link.key] = {
+        canMenuAccess: true,
+        canRead: true,
+        canCreate: true,
+        canUpdate: true,
+        canDelete: true,
+        canApprove: true,
+      };
+    }
+    menuPermissionsActive = true;
   } else if (roleIds.length > 0) {
-    const rpRows = await db
-      .select({ module: permissions.module, action: permissions.action })
-      .from(rolePermissions)
-      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
-      .where(inArray(rolePermissions.roleId, roleIds));
-    const seen = new Set<string>();
-    for (const p of rpRows) {
-      const key = `${p.module}:${p.action}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        permList.push({ module: p.module, action: p.action });
+    let rmpRows: (typeof roleMenuPermissions.$inferSelect)[] = [];
+    try {
+      const anyRow = await db.select({ roleId: roleMenuPermissions.roleId }).from(roleMenuPermissions).limit(1);
+      if (anyRow.length > 0) {
+        menuPermissionsActive = true;
+        rmpRows = await db
+          .select()
+          .from(roleMenuPermissions)
+          .where(inArray(roleMenuPermissions.roleId, roleIds));
+      }
+    } catch {
+      // Table may not exist yet before migration 096 is applied; fall back gracefully.
+      menuPermissionsActive = false;
+    }
+
+    if (menuPermissionsActive) {
+      for (const row of rmpRows) {
+        const prev = menuPerms[row.menuKey];
+        menuPerms[row.menuKey] = {
+          canMenuAccess: Boolean(prev?.canMenuAccess || row.canMenuAccess),
+          canRead: Boolean(prev?.canRead || row.canRead),
+          canCreate: Boolean(prev?.canCreate || row.canCreate),
+          canUpdate: Boolean(prev?.canUpdate || row.canUpdate),
+          canDelete: Boolean(prev?.canDelete || row.canDelete),
+          canApprove: Boolean(prev?.canApprove || row.canApprove),
+        };
+      }
+      // Derive module-level permissions strictly from menu links that have canMenuAccess = true.
+      const seen = new Set<string>();
+      const actions: MenuPermissionAction[] = ["Read", "Create", "Update", "Delete", "Approve"];
+      for (const [menuKey, flags] of Object.entries(menuPerms)) {
+        if (!flags.canMenuAccess) continue;
+        const def = MENU_LINK_BY_KEY[menuKey];
+        if (!def) continue;
+        for (const act of actions) {
+          if (flags[actionToFlagKey(act)]) {
+            const k = `${def.module}:${act}`;
+            if (!seen.has(k)) {
+              seen.add(k);
+              permList.push({ module: def.module, action: act });
+            }
+          }
+        }
+      }
+    } else {
+      const rpRows = await db
+        .select({ module: permissions.module, action: permissions.action })
+        .from(rolePermissions)
+        .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+        .where(inArray(rolePermissions.roleId, roleIds));
+      const seen = new Set<string>();
+      for (const p of rpRows) {
+        const key = `${p.module}:${p.action}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          permList.push({ module: p.module, action: p.action });
+        }
       }
     }
   }
@@ -180,6 +252,8 @@ export async function loadAuthUser(userId: string): Promise<AuthUser | null> {
     roles: roleRows.map((r) => ({ id: r.roleId, tier: r.tier, name: r.name })),
     yardIds: yardRows.map((y) => y.yardId),
     permissions: permList,
+    menuPermissions: menuPerms,
+    menuPermissionsActive,
     // ADMIN accounts are exempt from mandatory password-change gating.
     forcePasswordChange: isAdmin ? false : user.forcePasswordChange === true,
     isAdmin,
@@ -342,6 +416,34 @@ export function hasPermission(user: AuthUser | undefined, module: string, action
   return user.permissions.some((p) => p.module === module && p.action === action);
 }
 
+/** Check if user has Menu Link Access for a specific menuKey. */
+export function hasMenuAccess(user: AuthUser | undefined, menuKey: string): boolean {
+  if (!user) return false;
+  if (user.isAdmin || user.roles.some((r) => r.tier === "ADMIN")) return true;
+  if (!user.menuPermissionsActive) {
+    const def = MENU_LINK_BY_KEY[menuKey];
+    return def ? hasPermission(user, def.module, "Read") : false;
+  }
+  return Boolean(user.menuPermissions?.[menuKey]?.canMenuAccess);
+}
+
+/** Check if user has BOTH Menu Link Access AND the given functional action for a specific menuKey. */
+export function hasMenuActionPermission(
+  user: AuthUser | undefined,
+  menuKey: string,
+  action: MenuPermissionAction,
+): boolean {
+  if (!user) return false;
+  if (user.isAdmin || user.roles.some((r) => r.tier === "ADMIN")) return true;
+  if (!user.menuPermissionsActive) {
+    const def = MENU_LINK_BY_KEY[menuKey];
+    return def ? hasPermission(user, def.module, action) : false;
+  }
+  const flags = user.menuPermissions?.[menuKey];
+  if (!flags || !flags.canMenuAccess) return false;
+  return Boolean(flags[actionToFlagKey(action)]);
+}
+
 /** Use after requireAuthApi. Returns 403 if user does not have the given permission (module:action). */
 export function requirePermission(module: string, action: string) {
   return (req: Request, res: Response, next: NextFunction) => {
@@ -384,12 +486,16 @@ export function getModuleForPath(path: string): string | null {
   if (
     path.startsWith("/api/ioms/traders") ||
     path.startsWith("/api/ioms/assets") ||
+    path.startsWith("/api/ioms/premises-register") ||
+    path.startsWith("/api/ioms/premises-security-deposits") ||
     path.startsWith("/api/ioms/asset-allotments") ||
     path.startsWith("/api/ioms/entities") ||
     path.startsWith("/api/ioms/entity-allotments") ||
     path.startsWith("/api/ioms/premises-agreements") ||
     path.startsWith("/api/ioms/premises-agreements-approvals") ||
     path.startsWith("/api/ioms/premises-agreements-mis") ||
+    path.startsWith("/api/ioms/premises-register") ||
+    path.startsWith("/api/ioms/premises-security-deposits") ||
     path.startsWith("/api/ioms/agreement-renewals") ||
     path.startsWith("/api/ioms/renewal-notices") ||
     path.startsWith("/api/ioms/rent-revision-batches") ||
@@ -549,7 +655,8 @@ export async function requireModulePermissionByPath(req: Request, res: Response,
     return;
   }
   const module = getModuleForPath(req.path);
-  if (!module) return next();
+  const matchedMenuKeys = req.user?.menuPermissionsActive ? getMenuKeysForApiPath(req.path) : [];
+  if (!module && matchedMenuKeys.length === 0) return next();
   if (!req.user) {
     sendApiError(res, 401, "AUTH_NOT_AUTHENTICATED", "Not authenticated");
     return;
@@ -588,8 +695,29 @@ export async function requireModulePermissionByPath(req: Request, res: Response,
     sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Insufficient permissions", { required: "M-10:Read" });
     return;
   }
-  const action = METHOD_TO_ACTION[req.method] ?? "Read";
-  if (!hasPermission(req.user, module, action)) {
+  const action = (
+    (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") &&
+    /\/approve(\/|$)/i.test(req.path)
+      ? "Approve"
+      : (METHOD_TO_ACTION[req.method] ?? "Read")
+  ) as MenuPermissionAction;
+
+  // M-10 Menu-Link Level API Enforcement: when active and path maps to specific menu link(s),
+  // require BOTH Menu Access AND the functional action permission on at least one matching menu link.
+  if (req.user.menuPermissionsActive && matchedMenuKeys.length > 0) {
+    const allowed = matchedMenuKeys.some((k) => hasMenuActionPermission(req.user, k, action));
+    if (!allowed) {
+      sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Insufficient permissions", {
+        required: `${matchedMenuKeys.join("|")}:${action}`,
+        menuAccessRequired: true,
+      });
+      return;
+    }
+    next();
+    return;
+  }
+
+  if (module && !hasPermission(req.user, module, action)) {
     sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Insufficient permissions", { required: `${module}:${action}` });
     return;
   }
@@ -606,7 +734,21 @@ export function requireAdminPermissionByMethod(req: Request, res: Response, next
   if (req.user.roles.some((r) => r.tier === "ADMIN")) {
     return next();
   }
-  const action = METHOD_TO_ACTION[req.method] ?? "Read";
+  const action = (METHOD_TO_ACTION[req.method] ?? "Read") as MenuPermissionAction;
+  if (req.user.menuPermissionsActive) {
+    const matchedMenuKeys = getMenuKeysForApiPath(req.path);
+    if (matchedMenuKeys.length > 0) {
+      const allowed = matchedMenuKeys.some((k) => hasMenuActionPermission(req.user, k, action));
+      if (!allowed) {
+        sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Insufficient permissions", {
+          required: `${matchedMenuKeys.join("|")}:${action}`,
+          menuAccessRequired: true,
+        });
+        return;
+      }
+      return next();
+    }
+  }
   if (!hasPermission(req.user, "M-10", action)) {
     sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Insufficient permissions", { required: `M-10:${action}` });
     return;

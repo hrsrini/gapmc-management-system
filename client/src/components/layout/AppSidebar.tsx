@@ -42,7 +42,7 @@ function hasAdminAccess(roles: { tier: string }[] | undefined, permissions: { mo
 
 export function AppSidebar() {
   const [location] = useLocation();
-  const { user, can } = useAuth();
+  const { user, can, canAccessMenu } = useAuth();
   const isAdmin = hasAdminAccess(user?.roles, user?.permissions);
 
   const { data: systemConfig } = useQuery<Record<string, string>>({
@@ -55,18 +55,27 @@ export function AppSidebar() {
   );
 
   const visibleGroups = useMemo(() => {
-    return SIDEBAR_MENU_GROUPS.filter((g) => !("adminOnly" in g && g.adminOnly) || isAdmin)
+    const useMenuLevel = Boolean(user?.menuPermissionsActive);
+    return SIDEBAR_MENU_GROUPS.filter((g) => !("adminOnly" in g && g.adminOnly) || isAdmin || useMenuLevel)
       .map((g) => ({
         ...g,
-        items: g.items.filter(
-          (item) =>
-            (item.href === SIDEBAR_MENU_VISIBILITY_PAGE_HREF || !hiddenHrefs.has(item.href)) &&
-            (!item.adminOnly || isAdmin) &&
-            (!item.requirePermission || can(item.requirePermission.module, item.requirePermission.action)),
-        ),
+        items: g.items.filter((item) => {
+          if (item.href !== SIDEBAR_MENU_VISIBILITY_PAGE_HREF && hiddenHrefs.has(item.href)) {
+            return false;
+          }
+          // When M-10 menu-link permissions are active, individual Menu Link Access controls visibility.
+          if (useMenuLevel && item.menuKey) {
+            return canAccessMenu(item.menuKey);
+          }
+          if (item.adminOnly && !isAdmin) return false;
+          if (item.requirePermission && !can(item.requirePermission.module, item.requirePermission.action)) {
+            return false;
+          }
+          return true;
+        }),
       }))
       .filter((g) => g.items.length > 0);
-  }, [isAdmin, can, hiddenHrefs]);
+  }, [isAdmin, can, canAccessMenu, hiddenHrefs, user?.menuPermissionsActive]);
 
   const visibleMenuHrefs = useMemo(() => visibleGroups.flatMap((g) => g.items.map((i) => i.href)), [visibleGroups]);
   const activeMenuHref = useMemo(() => pickActiveMenuHref(location, visibleMenuHrefs), [location, visibleMenuHrefs]);

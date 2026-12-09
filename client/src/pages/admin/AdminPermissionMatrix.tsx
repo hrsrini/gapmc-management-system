@@ -1,156 +1,204 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/context/AuthContext";
-import { AlertCircle, Loader2, Grid3X3 } from "lucide-react";
+import { AlertCircle, Loader2, Grid3X3, Search, Eye, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ADMIN_403_MESSAGE } from "@/lib/queryClient";
-
-const MODULE_NAMES: Record<string, string> = {
-  "M-01": "HR",
-  "M-02": "Traders & Assets",
-  "M-03": "Rent / Tax",
-  "M-04": "Market Fee & Check Post",
-  "M-05": "Receipts",
-  "M-06": "Vouchers",
-  "M-07": "Fleet",
-  "M-08": "Construction",
-  "M-09": "Correspondence (Dak)",
-  "M-10": "Admin (RBAC)",
-};
+import {
+  MODULE_DISPLAY_NAMES,
+  type MenuLinkDefinition,
+  type MenuLinkPermissionFlags,
+} from "@shared/menu-links";
 
 function moduleDisplay(moduleCode: string): string {
-  const name = MODULE_NAMES[moduleCode];
+  const name = MODULE_DISPLAY_NAMES[moduleCode];
   return name ? `${moduleCode} (${name})` : moduleCode;
 }
 
-interface Permission {
-  id: string;
-  module: string;
-  action: string;
-}
 interface Role {
   id: string;
   name: string;
   tier: string;
 }
-interface RolePermission {
+
+interface RoleMenuPermissionRow extends MenuLinkPermissionFlags {
   roleId: string;
-  permissionId: string;
+  menuKey: string;
+  updatedAt?: string | null;
 }
 
-function cellKey(roleId: string, permissionId: string) {
-  return `${roleId}:${permissionId}`;
+type PermissionFlagField = keyof MenuLinkPermissionFlags;
+
+const PERMISSION_ROWS: { field: PermissionFlagField; label: string; isMenuAccess?: boolean }[] = [
+  { field: "canMenuAccess", label: "Menu Access", isMenuAccess: true },
+  { field: "canRead", label: "Read" },
+  { field: "canCreate", label: "Create" },
+  { field: "canUpdate", label: "Update" },
+  { field: "canDelete", label: "Delete" },
+  { field: "canApprove", label: "Approve" },
+];
+
+function cellKey(roleId: string, menuKey: string, field: PermissionFlagField) {
+  return `${roleId}:${menuKey}:${field}`;
 }
 
 export default function AdminPermissionMatrix() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { can } = useAuth();
-  const canUpdate = can("M-10", "Update");
+  const { can, user } = useAuth();
+  const isAdminUser = Boolean(user?.isAdmin) || Boolean(user?.roles?.some((r) => r.tier === "ADMIN"));
+  const canUpdate = isAdminUser || can("M-10", "Update");
+
+  const [selectedModule, setSelectedModule] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
 
-  const { data: permissions = [], isLoading: permLoading, isError: permError, error: permErr } = useQuery<Permission[]>({
-    queryKey: ["/api/admin/permissions"],
+  const {
+    data: menuLinks = [],
+    isLoading: linksLoading,
+    isError: linksError,
+    error: linksErr,
+  } = useQuery<MenuLinkDefinition[]>({
+    queryKey: ["/api/admin/menu-links"],
   });
-  const { data: roles = [], isLoading: rolesLoading, isError: rolesError, error: rolesErr } = useQuery<Role[]>({
+
+  const {
+    data: roles = [],
+    isLoading: rolesLoading,
+    isError: rolesError,
+    error: rolesErr,
+  } = useQuery<Role[]>({
     queryKey: ["/api/admin/roles"],
   });
-  const { data: rolePerms = [], isError: rpError, error: rolePermsError } = useQuery<RolePermission[]>({
-    queryKey: ["/api/admin/role-permissions"],
+
+  const {
+    data: roleMenuPerms = [],
+    isLoading: rmpLoading,
+    isError: rmpError,
+    error: rmpErr,
+  } = useQuery<RoleMenuPermissionRow[]>({
+    queryKey: ["/api/admin/role-menu-permissions"],
   });
 
-  const anyError = permError || rolesError || rpError;
-  const errorObj = rolePermsError ?? rolesErr ?? permErr;
-  const isAccessDenied = anyError && (errorObj instanceof Error) && (errorObj.message.includes("403") || errorObj.message.includes("Access denied") || errorObj.message.includes("Insufficient"));
+  const anyError = linksError || rolesError || rmpError;
+  const errorObj = rmpErr ?? rolesErr ?? linksErr;
+  const isAccessDenied =
+    anyError &&
+    errorObj instanceof Error &&
+    (errorObj.message.includes("403") ||
+      errorObj.message.includes("Access denied") ||
+      errorObj.message.includes("Insufficient"));
 
-  const hasPerm = useCallback(
-    (roleId: string, permissionId: string) =>
-      rolePerms.some((rp) => rp.roleId === roleId && rp.permissionId === permissionId),
-    [rolePerms]
-  );
+  const permMap = useMemo(() => {
+    const map = new Map<string, RoleMenuPermissionRow>();
+    for (const row of roleMenuPerms) {
+      map.set(`${row.roleId}:${row.menuKey}`, row);
+    }
+    return map;
+  }, [roleMenuPerms]);
 
   const isChecked = useCallback(
-    (roleId: string, permissionId: string) => {
-      const key = cellKey(roleId, permissionId);
+    (roleId: string, menuKey: string, field: PermissionFlagField): boolean => {
+      const key = cellKey(roleId, menuKey, field);
       if (key in optimistic) return optimistic[key];
-      return hasPerm(roleId, permissionId);
+      const row = permMap.get(`${roleId}:${menuKey}`);
+      return Boolean(row?.[field]);
     },
-    [hasPerm, optimistic]
+    [permMap, optimistic],
   );
 
   const toggleMutation = useMutation({
     mutationFn: async ({
       roleId,
-      permissionId,
-      assign,
+      menuKey,
+      field,
+      value,
     }: {
       roleId: string;
-      permissionId: string;
-      assign: boolean;
+      menuKey: string;
+      field: PermissionFlagField;
+      value: boolean;
     }) => {
-      if (assign) {
-        const res = await fetch("/api/admin/role-permissions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ roleId, permissionId }),
-          credentials: "include",
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error((data as { error?: string }).error ?? res.statusText);
-        }
-      } else {
-        const res = await fetch(
-          `/api/admin/role-permissions?roleId=${encodeURIComponent(roleId)}&permissionId=${encodeURIComponent(permissionId)}`,
-          { method: "DELETE", credentials: "include" }
-        );
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error((data as { error?: string }).error ?? res.statusText);
-        }
+      const res = await fetch("/api/admin/role-menu-permissions", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roleId, menuKey, [field]: value }),
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as { error?: string }).error ?? res.statusText);
       }
+      return res.json();
     },
-    onMutate: ({ roleId, permissionId, assign }) => {
-      const key = cellKey(roleId, permissionId);
-      setOptimistic((prev) => ({ ...prev, [key]: assign }));
+    onMutate: ({ roleId, menuKey, field, value }) => {
+      const key = cellKey(roleId, menuKey, field);
+      setOptimistic((prev) => ({ ...prev, [key]: value }));
     },
-    onSuccess: (_data, { roleId, permissionId }) => {
-      const key = cellKey(roleId, permissionId);
+    onSuccess: (_data, { roleId, menuKey, field }) => {
+      const key = cellKey(roleId, menuKey, field);
       setOptimistic((prev) => {
         const next = { ...prev };
         delete next[key];
         return next;
       });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/role-permissions"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/role-menu-permissions"] });
     },
-    onError: (e: Error, { roleId, permissionId }) => {
-      const key = cellKey(roleId, permissionId);
+    onError: (e: Error, { roleId, menuKey, field }) => {
+      const key = cellKey(roleId, menuKey, field);
       setOptimistic((prev) => {
         const next = { ...prev };
         delete next[key];
         return next;
       });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/role-permissions"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/role-menu-permissions"] });
       toast({ title: "Failed to update permission", description: e.message, variant: "destructive" });
     },
   });
 
-  const loading = permLoading || rolesLoading;
   const updatingKey =
     toggleMutation.isPending && toggleMutation.variables
-      ? cellKey(toggleMutation.variables.roleId, toggleMutation.variables.permissionId)
+      ? cellKey(
+          toggleMutation.variables.roleId,
+          toggleMutation.variables.menuKey,
+          toggleMutation.variables.field,
+        )
       : null;
 
-  const handleChange = (roleId: string, permissionId: string) => {
+  const handleToggle = (roleId: string, menuKey: string, field: PermissionFlagField) => {
     if (!canUpdate) return;
-    const checked = isChecked(roleId, permissionId);
-    toggleMutation.mutate({ roleId, permissionId, assign: !checked });
+    const checked = isChecked(roleId, menuKey, field);
+    toggleMutation.mutate({ roleId, menuKey, field, value: !checked });
   };
+
+  const modules = useMemo(() => {
+    const set = new Set(menuLinks.map((m) => m.module));
+    return Array.from(set).sort();
+  }, [menuLinks]);
+
+  const filteredLinks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return menuLinks.filter((link) => {
+      if (selectedModule !== "ALL" && link.module !== selectedModule) return false;
+      if (!q) return true;
+      return (
+        link.title.toLowerCase().includes(q) ||
+        link.group.toLowerCase().includes(q) ||
+        link.module.toLowerCase().includes(q) ||
+        link.href.toLowerCase().includes(q)
+      );
+    });
+  }, [menuLinks, selectedModule, searchQuery]);
+
+  const loading = linksLoading || rolesLoading || rmpLoading;
 
   if (anyError) {
     return (
@@ -160,11 +208,17 @@ export default function AdminPermissionMatrix() {
             <div className="flex items-center gap-3">
               <AlertCircle className="h-5 w-5 shrink-0 text-destructive" />
               <span className={isAccessDenied ? "text-amber-700 dark:text-amber-400" : "text-destructive"}>
-                {isAccessDenied ? ADMIN_403_MESSAGE : (errorObj instanceof Error ? errorObj.message : "Failed to load permission data.")}
+                {isAccessDenied
+                  ? ADMIN_403_MESSAGE
+                  : errorObj instanceof Error
+                    ? errorObj.message
+                    : "Failed to load permission data."}
               </span>
             </div>
             {isAccessDenied && (
-              <p className="text-sm text-muted-foreground">Log out and sign in as admin@gapmc.local to access this section.</p>
+              <p className="text-sm text-muted-foreground">
+                Log out and sign in as an Administrator to access this section.
+              </p>
             )}
           </CardContent>
         </Card>
@@ -175,71 +229,159 @@ export default function AdminPermissionMatrix() {
   return (
     <AppShell breadcrumbs={[{ label: "Admin", href: "/admin/locations" }, { label: "Permission matrix" }]}>
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Grid3X3 className="h-5 w-5" />
-            Permission matrix (M-10)
-          </CardTitle>
-          <p className="text-sm text-muted-foreground">
-            Module × Action × Role. Click a cell to assign or remove the permission for that role.
-          </p>
+        <CardHeader className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Grid3X3 className="h-5 w-5" />
+                Permission matrix (M-10)
+              </CardTitle>
+              <p className="text-sm text-muted-foreground mt-1">
+                Individual Menu Link Access and Functional Action Permissions (Create, Read, Update, Delete, Approve) per role.
+                Both controls are independently configurable.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Badge variant="outline" className="gap-1">
+                <Eye className="h-3 w-3" /> Menu Access = Visibility &amp; URL Access
+              </Badge>
+              <Badge variant="outline" className="gap-1">
+                <ShieldCheck className="h-3 w-3" /> Actions = Operations inside Screen
+              </Badge>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-1">
+            <div className="w-full sm:w-64">
+              <Select value={selectedModule} onValueChange={setSelectedModule}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Filter by module" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Modules ({menuLinks.length} links)</SelectItem>
+                  {modules.map((mod) => (
+                    <SelectItem key={mod} value={mod}>
+                      {moduleDisplay(mod)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="relative flex-1 max-w-md">
+              <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search menu link, group, or path..."
+                className="pl-9"
+              />
+            </div>
+          </div>
         </CardHeader>
+
         <CardContent>
           {loading ? (
             <Skeleton className="h-64 w-full" />
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto border rounded-md">
               <Table>
                 <TableHeader>
-                  <TableRow>
-                    <TableHead>Module</TableHead>
-                    <TableHead>Action</TableHead>
+                  <TableRow className="bg-muted/40">
+                    <TableHead className="min-w-[160px]">Module</TableHead>
+                    <TableHead className="min-w-[200px]">Menu Link</TableHead>
+                    <TableHead className="min-w-[130px]">Permission Type</TableHead>
                     {roles.map((r) => (
-                      <TableHead key={r.id} className="text-center min-w-[90px]">
-                        {r.tier}
+                      <TableHead key={r.id} className="text-center min-w-[100px]" title={`${r.name} (${r.tier})`}>
+                        <div className="flex flex-col items-center gap-0.5 py-1">
+                          <span className="text-xs font-semibold leading-tight max-w-[110px] truncate">
+                            {r.name}
+                          </span>
+                          <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                            {r.tier}
+                          </Badge>
+                        </div>
                       </TableHead>
                     ))}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {permissions.map((p) => (
-                    <TableRow key={p.id}>
-                      <TableCell className="font-medium whitespace-nowrap">{moduleDisplay(p.module)}</TableCell>
-                      <TableCell>{p.action}</TableCell>
-                      {roles.map((r) => {
-                        const checked = isChecked(r.id, p.id);
-                        const key = cellKey(r.id, p.id);
-                        const isUpdating = updatingKey === key;
-                        return (
-                          <TableCell key={r.id} className="text-center p-2 align-middle">
-                            <div className="flex items-center justify-center gap-1 min-h-[2rem]">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={isUpdating || !canUpdate}
-                                onChange={() => handleChange(r.id, p.id)}
-                                onClick={(e) => e.stopPropagation()}
-                                className={cn(
-                                  "h-4 w-4 rounded border border-primary cursor-pointer",
-                                  "focus:ring-2 focus:ring-ring focus:ring-offset-2",
-                                  "disabled:cursor-not-allowed disabled:opacity-50",
-                                  "accent-primary"
+                  {filteredLinks.map((link) =>
+                    PERMISSION_ROWS.map((permRow, idx) => (
+                      <TableRow
+                        key={`${link.key}:${permRow.field}`}
+                        className={cn(
+                          permRow.isMenuAccess && "bg-primary/[0.04] border-t-2 border-t-border",
+                        )}
+                      >
+                        {idx === 0 ? (
+                          <>
+                            <TableCell
+                              rowSpan={PERMISSION_ROWS.length}
+                              className="font-medium align-top whitespace-nowrap border-r bg-background"
+                            >
+                              {moduleDisplay(link.module)}
+                            </TableCell>
+                            <TableCell
+                              rowSpan={PERMISSION_ROWS.length}
+                              className="align-top border-r bg-background"
+                            >
+                              <div className="font-medium text-sm">{link.title}</div>
+                              <div className="text-xs text-muted-foreground">{link.group}</div>
+                              <div className="text-[11px] text-muted-foreground/80 font-mono mt-0.5">
+                                {link.href}
+                              </div>
+                            </TableCell>
+                          </>
+                        ) : null}
+                        <TableCell className="whitespace-nowrap py-2">
+                          {permRow.isMenuAccess ? (
+                            <Badge variant="default" className="text-xs font-medium">
+                              {permRow.label}
+                            </Badge>
+                          ) : (
+                            <span className="text-sm text-muted-foreground pl-1">{permRow.label}</span>
+                          )}
+                        </TableCell>
+                        {roles.map((r) => {
+                          const isAdminRole = r.tier === "ADMIN";
+                          const checked = isAdminRole ? true : isChecked(r.id, link.key, permRow.field);
+                          const key = cellKey(r.id, link.key, permRow.field);
+                          const isUpdating = updatingKey === key;
+                          return (
+                            <TableCell key={r.id} className="text-center p-1.5 align-middle">
+                              <div className="flex items-center justify-center gap-1 min-h-[1.75rem]">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={isAdminRole || isUpdating || !canUpdate}
+                                  onChange={() => handleToggle(r.id, link.key, permRow.field)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className={cn(
+                                    "h-4 w-4 rounded border border-primary cursor-pointer",
+                                    "focus:ring-2 focus:ring-ring focus:ring-offset-2",
+                                    "disabled:cursor-not-allowed disabled:opacity-50",
+                                    "accent-primary",
+                                  )}
+                                  aria-label={`${link.title} ${permRow.label} for ${r.name}`}
+                                />
+                                {isUpdating && (
+                                  <Loader2 className="h-3 w-3 animate-spin text-muted-foreground shrink-0" />
                                 )}
-                                aria-label={`${p.module} ${p.action} for ${r.tier}`}
-                              />
-                              {isUpdating && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground shrink-0" />}
-                            </div>
-                          </TableCell>
-                        );
-                      })}
-                    </TableRow>
-                  ))}
+                              </div>
+                            </TableCell>
+                          );
+                        })}
+                      </TableRow>
+                    )),
+                  )}
                 </TableBody>
               </Table>
             </div>
           )}
-          {!loading && permissions.length === 0 && (
-            <p className="text-sm text-muted-foreground py-4">No permissions defined. Seed the permissions table (M-10 seed).</p>
+          {!loading && filteredLinks.length === 0 && (
+            <p className="text-sm text-muted-foreground py-6 text-center">
+              No menu links match the current filter.
+            </p>
           )}
         </CardContent>
       </Card>
