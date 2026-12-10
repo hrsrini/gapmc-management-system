@@ -427,6 +427,57 @@ export function hasMenuAccess(user: AuthUser | undefined, menuKey: string): bool
   return Boolean(user.menuPermissions?.[menuKey]?.canMenuAccess);
 }
 
+/**
+ * Read-only (GET) cross-screen lookup dependencies.
+ * When a user has Menu Access + Read on a screen in one of `allowedReaderModules`
+ * (e.g., M-03 Invoices), the screen may fetch read-only reference/lookup data from
+ * related endpoints (e.g., GET /api/ioms/assets for premises labels) without requiring
+ * Menu Access to those other screens. Write operations (POST/PUT/PATCH/DELETE/Approve)
+ * and direct URL navigation to those other screens remain strictly denied.
+ */
+const DEPENDENT_READ_MODULES_BY_API_PREFIX: { prefix: string; allowedReaderModules: string[] }[] = [
+  { prefix: "/api/ioms/assets", allowedReaderModules: ["M-02", "M-03", "M-05"] },
+  { prefix: "/api/ioms/asset-allotments", allowedReaderModules: ["M-02", "M-03", "M-05"] },
+  { prefix: "/api/ioms/entity-allotments", allowedReaderModules: ["M-02", "M-03", "M-05"] },
+  { prefix: "/api/ioms/premises-agreements", allowedReaderModules: ["M-02", "M-03", "M-05"] },
+  { prefix: "/api/ioms/traders/licences", allowedReaderModules: ["M-02", "M-03", "M-04", "M-05"] },
+  { prefix: "/api/ioms/traders/assistants", allowedReaderModules: ["M-02", "M-05"] },
+  { prefix: "/api/ioms/entities", allowedReaderModules: ["M-02", "M-03", "M-04", "M-05"] },
+  { prefix: "/api/ioms/unified-entities", allowedReaderModules: ["M-02", "M-03", "M-04", "M-05"] },
+  { prefix: "/api/traders", allowedReaderModules: ["M-02", "M-03", "M-04", "M-05"] },
+  { prefix: "/api/ioms/pre-receipts", allowedReaderModules: ["M-02", "M-05"] },
+  { prefix: "/api/ioms/rent/invoices", allowedReaderModules: ["M-03", "M-05"] },
+  { prefix: "/api/ioms/rent/credit-notes", allowedReaderModules: ["M-03", "M-05"] },
+  { prefix: "/api/ioms/receipts", allowedReaderModules: ["M-02", "M-03", "M-04", "M-05"] },
+  { prefix: "/api/ioms/commodities", allowedReaderModules: ["M-02", "M-04", "M-05"] },
+  { prefix: "/api/ioms/measurement-units", allowedReaderModules: ["M-04", "M-05", "M-08", "M-10"] },
+  { prefix: "/api/ioms/farmers", allowedReaderModules: ["M-04", "M-05"] },
+  { prefix: "/api/ioms/market/fee-rates", allowedReaderModules: ["M-04"] },
+  { prefix: "/api/ioms/market/transactions", allowedReaderModules: ["M-04", "M-05"] },
+  { prefix: "/api/ioms/expenditure-heads", allowedReaderModules: ["M-06", "M-08", "M-10"] },
+  { prefix: "/api/ioms/vouchers", allowedReaderModules: ["M-06", "M-08"] },
+  { prefix: "/api/ioms/fleet/vehicle-categories", allowedReaderModules: ["M-07"] },
+  { prefix: "/api/ioms/works/vendors", allowedReaderModules: ["M-08"] },
+  { prefix: "/api/ioms/works", allowedReaderModules: ["M-06", "M-08"] },
+  { prefix: "/api/hr/employees", allowedReaderModules: ["M-01", "M-06", "M-07", "M-08", "M-09"] },
+  { prefix: "/api/hr/designations", allowedReaderModules: ["M-01"] },
+  { prefix: "/api/hr/holidays", allowedReaderModules: ["M-01"] },
+  { prefix: "/api/hr/leave-balances", allowedReaderModules: ["M-01"] },
+];
+
+export function hasDependentReadLookupAccess(user: AuthUser | undefined, apiPath: string): boolean {
+  if (!user) return false;
+  const clean = apiPath.split("?")[0] ?? apiPath;
+  for (const rule of DEPENDENT_READ_MODULES_BY_API_PREFIX) {
+    if (clean === rule.prefix || clean.startsWith(`${rule.prefix}/`)) {
+      if (rule.allowedReaderModules.some((mod) => hasPermission(user, mod, "Read"))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Check if user has BOTH Menu Link Access AND the given functional action for a specific menuKey. */
 export function hasMenuActionPermission(
   user: AuthUser | undefined,
@@ -704,8 +755,12 @@ export async function requireModulePermissionByPath(req: Request, res: Response,
 
   // M-10 Menu-Link Level API Enforcement: when active and path maps to specific menu link(s),
   // require BOTH Menu Access AND the functional action permission on at least one matching menu link.
+  // For GET requests only, also allow read-only cross-screen lookup dependencies when the user
+  // holds Menu Access + Read on a dependent screen (e.g., M-03 Invoices reading /api/ioms/assets).
   if (req.user.menuPermissionsActive && matchedMenuKeys.length > 0) {
-    const allowed = matchedMenuKeys.some((k) => hasMenuActionPermission(req.user, k, action));
+    const allowed =
+      matchedMenuKeys.some((k) => hasMenuActionPermission(req.user, k, action)) ||
+      (req.method === "GET" && hasDependentReadLookupAccess(req.user, req.path));
     if (!allowed) {
       sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Insufficient permissions", {
         required: `${matchedMenuKeys.join("|")}:${action}`,
@@ -717,7 +772,11 @@ export async function requireModulePermissionByPath(req: Request, res: Response,
     return;
   }
 
-  if (module && !hasPermission(req.user, module, action)) {
+  if (
+    module &&
+    !hasPermission(req.user, module, action) &&
+    !(req.method === "GET" && hasDependentReadLookupAccess(req.user, req.path))
+  ) {
     sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Insufficient permissions", { required: `${module}:${action}` });
     return;
   }

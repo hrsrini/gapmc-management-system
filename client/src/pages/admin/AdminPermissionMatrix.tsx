@@ -58,6 +58,7 @@ export default function AdminPermissionMatrix() {
   const canUpdate = isAdminUser || can("M-10", "Update");
 
   const [selectedModule, setSelectedModule] = useState<string>("ALL");
+  const [selectedRoleId, setSelectedRoleId] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
 
@@ -198,6 +199,11 @@ export default function AdminPermissionMatrix() {
     });
   }, [menuLinks, selectedModule, searchQuery]);
 
+  const visibleRoles = useMemo(() => {
+    if (selectedRoleId === "ALL") return roles;
+    return roles.filter((r) => r.id === selectedRoleId);
+  }, [roles, selectedRoleId]);
+
   const loading = linksLoading || rolesLoading || rmpLoading;
 
   if (anyError) {
@@ -267,6 +273,21 @@ export default function AdminPermissionMatrix() {
                 </SelectContent>
               </Select>
             </div>
+            <div className="w-full sm:w-64">
+              <Select value={selectedRoleId} onValueChange={setSelectedRoleId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Filter by role" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Roles ({roles.length})</SelectItem>
+                  {roles.map((r) => (
+                    <SelectItem key={r.id} value={r.id}>
+                      {r.name} ({r.tier})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="relative flex-1 max-w-md">
               <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -290,7 +311,7 @@ export default function AdminPermissionMatrix() {
                     <TableHead className="min-w-[160px]">Module</TableHead>
                     <TableHead className="min-w-[200px]">Menu Link</TableHead>
                     <TableHead className="min-w-[130px]">Permission Type</TableHead>
-                    {roles.map((r) => (
+                    {visibleRoles.map((r) => (
                       <TableHead key={r.id} className="text-center min-w-[100px]" title={`${r.name} (${r.tier})`}>
                         <div className="flex flex-col items-center gap-0.5 py-1">
                           <span className="text-xs font-semibold leading-tight max-w-[110px] truncate">
@@ -342,7 +363,7 @@ export default function AdminPermissionMatrix() {
                             <span className="text-sm text-muted-foreground pl-1">{permRow.label}</span>
                           )}
                         </TableCell>
-                        {roles.map((r) => {
+                        {visibleRoles.map((r) => {
                           const isAdminRole = r.tier === "ADMIN";
                           const checked = isAdminRole ? true : isChecked(r.id, link.key, permRow.field);
                           const key = cellKey(r.id, link.key, permRow.field);
