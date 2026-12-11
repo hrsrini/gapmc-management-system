@@ -589,6 +589,12 @@ function SanctionOrderPreviewPanel({
               prefixSuffixDisallowed: prefixSuffixNil,
             })}
           </p>
+          {leave.ltcProposed && leave.ltcLeaveEncashment && (
+            <p className="text-muted-foreground">
+              The LTC application has been received, wherein the applicant has opted to avail Leave Encashment for a
+              period of {leave.encashmentDays ?? LTC_ENCASHMENT_REQUIRED_DAYS} days.
+            </p>
+          )}
           <p className="text-muted-foreground">
             {buildSanctionContinuationParagraph({
               gender: employee?.gender,
