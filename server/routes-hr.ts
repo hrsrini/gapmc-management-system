@@ -4214,6 +4214,7 @@ export function registerHrRoutes(app: Express) {
       }
 
       res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Cache-Control", "no-store");
       res.setHeader("Content-Disposition", `inline; filename="Sanction_Order_${fileNo.replace(/\//g, "_")}.pdf"`);
       res.send(buffer);
     } catch (e) {
