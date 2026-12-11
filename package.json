@@ -90,6 +90,7 @@
     "db:apply-bank-account-change-log": "dotenv -e .env -- tsx scripts/apply-bank-account-change-log.ts",
     "db:apply-receipt-location-dimensions": "dotenv -e .env -- tsx scripts/apply-receipt-location-dimensions.ts",
     "db:apply-menu-link-permissions": "dotenv -e .env -- tsx scripts/apply-menu-link-permissions.ts",
+    "db:apply-ltc-encashment-full": "dotenv -e .env -- tsx scripts/apply-ltc-encashment-full.ts",
     "db:apply-premises-agreements": "dotenv -e .env -- tsx scripts/apply-premises-agreements-renewal.ts",
     "db:apply-advance-rent-deposits": "dotenv -e .env -- tsx scripts/apply-advance-rent-deposits.ts",
     "db:verify-receipt-deposit-schema": "dotenv -e .env -- tsx scripts/verify-receipt-deposit-schema.ts",

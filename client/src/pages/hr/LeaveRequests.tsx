@@ -24,6 +24,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useAuth } from "@/context/AuthContext";
+import {
+  LTC_DISABLED_HELPER_MESSAGE,
+  LTC_ENCASHMENT_ORDER_FILENAME,
+  LTC_ENCASHMENT_REQUIRED_DAYS,
+  LTC_HARD_COPY_MESSAGE,
+  computeInclusiveCalendarDays,
+} from "@shared/hr-ltc-encashment";
 import { useToast } from "@/hooks/use-toast";
 import { useYardLabels } from "@/hooks/useYardLabels";
 import { Calendar, AlertCircle, CheckCircle, XCircle, ShieldCheck, SendHorizontal, Plus, Download, Loader2, FileText, Pencil } from "lucide-react";
@@ -89,6 +96,12 @@ interface LeaveRequest {
   ltcProposed?: boolean | null;
   ltcBlockYear?: string | null;
   ltcLeaveEncashment?: boolean | null;
+  encashmentFromDate?: string | null;
+  encashmentToDate?: string | null;
+  encashmentDays?: number | null;
+  encashmentStatus?: string | null;
+  encashmentProcessed?: boolean | null;
+  generatedEncashmentOrderNo?: string | null;
   refundUndertakingI?: string | null;
   refundUndertakingIi?: string | null;
   leaveHq?: string | null;
@@ -709,6 +722,12 @@ export default function LeaveRequests() {
   const [newLtc, setNewLtc] = useState(false);
   const [newLtcBlockYear, setNewLtcBlockYear] = useState("");
   const [newLtcLeaveEncashment, setNewLtcLeaveEncashment] = useState(false);
+  const [newEncashFrom, setNewEncashFrom] = useState("");
+  const [newEncashTo, setNewEncashTo] = useState("");
+  const [newLtcFormUrl, setNewLtcFormUrl] = useState("");
+  const [newLtcFormName, setNewLtcFormName] = useState("");
+  const [ltcFormUploading, setLtcFormUploading] = useState(false);
+  const [ltcFormError, setLtcFormError] = useState<string | null>(null);
   const [newRefundI, setNewRefundI] = useState("Not Applicable");
   const [newRefundIi, setNewRefundIi] = useState("Not Applicable");
   const [newLeaveHq, setNewLeaveHq] = useState("");
@@ -1008,7 +1027,13 @@ export default function LeaveRequests() {
       queryClient.invalidateQueries({ queryKey: ["/api/hr/leaves"] });
       queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0] ?? "").startsWith("/api/hr/leaves") });
       queryClient.invalidateQueries({ queryKey: ["/api/hr/employees"] });
-      toast({ title: "Leave submitted", description: "Request is Pending for DV verification." });
+      toast({
+        title: "Leave submitted",
+        description:
+          newLtc && newLtcLeaveEncashment
+            ? `Request is Pending for DV verification. ${LTC_HARD_COPY_MESSAGE}`
+            : "Request is Pending for DV verification.",
+      });
       setNewOpen(false);
       setNewReason("");
       setNewDocUrl("");
@@ -1018,6 +1043,11 @@ export default function LeaveRequests() {
       setNewLtc(false);
       setNewLtcBlockYear("");
       setNewLtcLeaveEncashment(false);
+      setNewEncashFrom("");
+      setNewEncashTo("");
+      setNewLtcFormUrl("");
+      setNewLtcFormName("");
+      setLtcFormError(null);
       setNewRefundI("Not Applicable");
       setNewRefundIi("Not Applicable");
       setNewLeaveHq("");
@@ -1269,6 +1299,18 @@ export default function LeaveRequests() {
             >
               <FileText className="h-3.5 w-3.5 mr-1" />
               Print form
+            </Button>
+          )}
+          {r.encashmentStatus === "Approved" && r.encashmentProcessed && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-emerald-600/40 text-emerald-700 dark:text-emerald-400"
+              onClick={() => window.open(`/api/hr/leaves/${r.id}/ltc-encashment-order`, "_blank")}
+              title={LTC_ENCASHMENT_ORDER_FILENAME}
+            >
+              <FileText className="h-3.5 w-3.5 mr-1" />
+              {LTC_ENCASHMENT_ORDER_FILENAME}
             </Button>
           )}
           {showActions && canCancel && r.status === "Pending" && (
@@ -1902,6 +1944,11 @@ export default function LeaveRequests() {
                           setNewLtc(false);
                           setNewLtcBlockYear("");
                           setNewLtcLeaveEncashment(false);
+                          setNewEncashFrom("");
+                          setNewEncashTo("");
+                          setNewLtcFormUrl("");
+                          setNewLtcFormName("");
+                          setLtcFormError(null);
                         }}
                       />
                       No
@@ -1913,37 +1960,159 @@ export default function LeaveRequests() {
                       : `Form-1 item 10: I do not propose to avail myself of leave travel concession for the block year ${newLtcBlockYear.trim() || "_______"} ensuing leave.`}
                   </p>
                 </div>
-                <div className="space-y-1">
-                  <Label>LTC block year (Form-1 item 10)</Label>
-                  <Input
-                    value={newLtcBlockYear}
-                    onChange={(e) => setNewLtcBlockYear(e.target.value)}
-                    placeholder="e.g. 2024-2027"
-                    disabled={!newLtc}
-                  />
-                </div>
                 {newLtc && (
-                  <div className="space-y-2">
-                    <Label>Do You Want to Avail Leave Encashment?</Label>
-                    <div className="flex items-center gap-4">
-                      <label className="flex items-center gap-2 text-sm">
-                        <input
-                          type="radio"
-                          name="ltc-leave-encashment"
-                          checked={newLtcLeaveEncashment === true}
-                          onChange={() => setNewLtcLeaveEncashment(true)}
-                        />
-                        Yes
-                      </label>
-                      <label className="flex items-center gap-2 text-sm">
-                        <input
-                          type="radio"
-                          name="ltc-leave-encashment"
-                          checked={newLtcLeaveEncashment === false}
-                          onChange={() => setNewLtcLeaveEncashment(false)}
-                        />
-                        No
-                      </label>
+                  <div className="space-y-1">
+                    <Label>
+                      LTC block year (Form-1 item 10) <span className="text-destructive">*</span>
+                    </Label>
+                    <Input
+                      value={newLtcBlockYear}
+                      onChange={(e) => setNewLtcBlockYear(e.target.value)}
+                      placeholder="e.g. 2022-2026"
+                    />
+                  </div>
+                )}
+                <div className="space-y-2">
+                  <Label>Do You Want to Avail Leave Encashment?</Label>
+                  <div className="flex items-center gap-4">
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="radio"
+                        name="ltc-leave-encashment"
+                        checked={newLtc && newLtcLeaveEncashment === true}
+                        disabled={!newLtc}
+                        onChange={() => setNewLtcLeaveEncashment(true)}
+                      />
+                      Yes
+                    </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="radio"
+                        name="ltc-leave-encashment"
+                        checked={!newLtc || newLtcLeaveEncashment === false}
+                        disabled={!newLtc}
+                        onChange={() => {
+                          setNewLtcLeaveEncashment(false);
+                          setNewEncashFrom("");
+                          setNewEncashTo("");
+                          setNewLtcFormUrl("");
+                          setNewLtcFormName("");
+                          setLtcFormError(null);
+                        }}
+                      />
+                      No
+                    </label>
+                  </div>
+                  {!newLtc && (
+                    <p className="text-xs text-muted-foreground">{LTC_DISABLED_HELPER_MESSAGE}</p>
+                  )}
+                </div>
+                {newLtc && newLtcLeaveEncashment && (
+                  <div className="space-y-3 rounded-md border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-3">
+                    <div className="space-y-2">
+                      <Label className="font-medium">
+                        Leave encashment period <span className="text-destructive">*</span>
+                      </Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <Label className="text-xs">
+                            From Date <span className="text-destructive">*</span>
+                          </Label>
+                          <Input
+                            type="date"
+                            value={newEncashFrom}
+                            onChange={(e) => setNewEncashFrom(e.target.value)}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-xs">
+                            To Date <span className="text-destructive">*</span>
+                          </Label>
+                          <Input
+                            type="date"
+                            value={newEncashTo}
+                            onChange={(e) => setNewEncashTo(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      {newEncashFrom && newEncashTo && (() => {
+                        const d = computeInclusiveCalendarDays(newEncashFrom, newEncashTo);
+                        if (d === -1) {
+                          return (
+                            <p className="text-xs font-medium text-destructive">
+                              To Date cannot be earlier than From Date.
+                            </p>
+                          );
+                        }
+                        if (d != null) {
+                          const ok = d === LTC_ENCASHMENT_REQUIRED_DAYS;
+                          return (
+                            <p className={ok ? "text-xs font-medium text-emerald-700 dark:text-emerald-400" : "text-xs font-medium text-destructive"}>
+                              No. of days: {d} days (required: {LTC_ENCASHMENT_REQUIRED_DAYS})
+                              {!ok ? ` — Leave encashment must be exactly ${LTC_ENCASHMENT_REQUIRED_DAYS} days. Adjust the From or To Date.` : ""}
+                            </p>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="font-bold text-blue-700 dark:text-blue-400">
+                        Attached Filled in LTC Form <span className="text-destructive">*</span>{" "}
+                        <span className="font-normal text-xs">(PDF, 5MB)</span>
+                      </Label>
+                      <Input
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        disabled={ltcFormUploading}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          setLtcFormError(null);
+                          if (!file) return;
+                          if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+                            setLtcFormError("Only PDF files are accepted.");
+                            e.target.value = "";
+                            return;
+                          }
+                          if (file.size > 5 * 1024 * 1024) {
+                            setLtcFormError("File is larger than 5MB. Choose a smaller scan.");
+                            e.target.value = "";
+                            return;
+                          }
+                          setLtcFormUploading(true);
+                          try {
+                            const fd = new FormData();
+                            fd.append("file", file);
+                            const res = await fetch("/api/hr/leaves/supporting-document-upload", {
+                              method: "POST",
+                              body: fd,
+                              credentials: "include",
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (!res.ok) {
+                              throw new Error((data as { error?: string }).error ?? "Upload failed");
+                            }
+                            setNewLtcFormUrl((data as { url: string }).url);
+                            setNewLtcFormName(file.name);
+                          } catch (err) {
+                            setLtcFormError(err instanceof Error ? err.message : "Upload failed");
+                          } finally {
+                            setLtcFormUploading(false);
+                          }
+                        }}
+                      />
+                      {ltcFormUploading && <p className="text-xs text-muted-foreground">Uploading LTC form...</p>}
+                      {newLtcFormName && !ltcFormUploading && (
+                        <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                          Attached: {newLtcFormName}
+                        </p>
+                      )}
+                      {ltcFormError && <p className="text-xs text-destructive">{ltcFormError}</p>}
+                    </div>
+
+                    <div className="rounded-md border border-blue-300 dark:border-blue-800 bg-blue-100/60 dark:bg-blue-950/50 px-3 py-2 text-xs text-blue-900 dark:text-blue-200">
+                      {LTC_HARD_COPY_MESSAGE}
                     </div>
                   </div>
                 )}
@@ -2146,6 +2315,45 @@ export default function LeaveRequests() {
                   });
                   return;
                 }
+                if (newLtc && !newLtcBlockYear.trim()) {
+                  toast({
+                    title: "Validation error",
+                    description: "Enter the LTC block year (Form-1 item 10).",
+                    variant: "destructive",
+                  });
+                  return;
+                }
+                if (newLtc && newLtcLeaveEncashment) {
+                  if (!newEncashFrom) {
+                    toast({ title: "Validation error", description: "Enter the encashment From Date.", variant: "destructive" });
+                    return;
+                  }
+                  if (!newEncashTo) {
+                    toast({ title: "Validation error", description: "Enter the encashment To Date.", variant: "destructive" });
+                    return;
+                  }
+                  const encDays = computeInclusiveCalendarDays(newEncashFrom, newEncashTo);
+                  if (encDays == null || encDays < 0) {
+                    toast({ title: "Validation error", description: "To Date cannot be earlier than From Date.", variant: "destructive" });
+                    return;
+                  }
+                  if (encDays !== LTC_ENCASHMENT_REQUIRED_DAYS) {
+                    toast({
+                      title: "Validation error",
+                      description: `Leave encashment must be exactly ${LTC_ENCASHMENT_REQUIRED_DAYS} days. Adjust the From or To Date.`,
+                      variant: "destructive",
+                    });
+                    return;
+                  }
+                  if (!newLtcFormUrl.trim()) {
+                    toast({
+                      title: "Validation error",
+                      description: "Attach the scanned copy of the filled-in LTC form.",
+                      variant: "destructive",
+                    });
+                    return;
+                  }
+                }
                 createMutation.mutate({
                   employeeId,
                   leaveType: lt,
@@ -2162,6 +2370,10 @@ export default function LeaveRequests() {
                   ltcProposed: newLtc,
                   ltcBlockYear: newLtc ? newLtcBlockYear.trim() || null : null,
                   ltcLeaveEncashment: newLtc ? newLtcLeaveEncashment : false,
+                  encashmentFromDate: newLtc && newLtcLeaveEncashment ? newEncashFrom : null,
+                  encashmentToDate: newLtc && newLtcLeaveEncashment ? newEncashTo : null,
+                  ltcFormFileUrl: newLtc && newLtcLeaveEncashment ? newLtcFormUrl.trim() : null,
+                  ltcFormFileName: newLtc && newLtcLeaveEncashment ? newLtcFormName.trim() || null : null,
                   refundUndertakingI: newRefundI.trim() || "Not Applicable",
                   refundUndertakingIi: newRefundIi.trim() || "Not Applicable",
                   leaveHq: newLeaveHq.trim() || null,

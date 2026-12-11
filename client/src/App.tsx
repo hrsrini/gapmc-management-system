@@ -58,6 +58,7 @@ import HrPostingUpdates from "@/pages/hr/HrPostingUpdates";
 import HrPostingUpdateDetail from "@/pages/hr/HrPostingUpdateDetail";
 import HrDesignationMaster from "@/pages/hr/HrDesignationMaster";
 import LeaveRequests from "@/pages/hr/LeaveRequests";
+import HrLtcStatusUpdate from "@/pages/hr/HrLtcStatusUpdate";
 import HrClaims from "@/pages/hr/HrClaims";
 import HrLeaveBalances from "@/pages/hr/HrLeaveBalances";
 import HrLeaveBalanceImport from "@/pages/hr/HrLeaveBalanceImport";
@@ -600,6 +601,13 @@ function Router() {
       </Route>
       <Route path="/hr/leaves">
         <ProtectedRoute><LeaveRequests /></ProtectedRoute>
+      </Route>
+      <Route path="/hr/ltc-status-update">
+        <ProtectedRoute>
+          <RequirePermission module="M-01" action="Read">
+            <HrLtcStatusUpdate />
+          </RequirePermission>
+        </ProtectedRoute>
       </Route>
       <Route path="/hr/leave-balances">
         <ProtectedRoute>

@@ -835,6 +835,15 @@ export const MENU_LINKS: MenuLinkDefinition[] = [
     apiPrefixes: ["/api/hr/leaves"],
   },
   {
+    key: "m01_ltc_status_update",
+    module: "M-01",
+    group: "HR (IOMS M-01)",
+    title: "LTC status update",
+    href: "/hr/ltc-status-update",
+    routePrefixes: ["/hr/ltc-status-update"],
+    apiPrefixes: ["/api/hr/ltc-encashment"],
+  },
+  {
     key: "m01_leave_balances",
     module: "M-01",
     group: "HR (IOMS M-01)",

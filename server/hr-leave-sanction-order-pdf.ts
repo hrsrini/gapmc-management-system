@@ -68,7 +68,7 @@ function isHeadOfficeYard(y: { type?: string | null; name?: string | null; code?
   return name.includes("head office") || code === "ho" || code.startsWith("ho-");
 }
 
-async function getNextFileNo(serviceBookNo: string, year: number): Promise<string> {
+export async function getNextFileNo(serviceBookNo: string, year: number): Promise<string> {
   const [seqRow] = await db.select().from(leaveOrderSequence).where(eq(leaveOrderSequence.year, year)).limit(1);
   let seq: number;
   if (seqRow) {
@@ -81,7 +81,7 @@ async function getNextFileNo(serviceBookNo: string, year: number): Promise<strin
   return `GAPLMB/${serviceBookNo}/ADM-${year}/${seq}`;
 }
 
-async function ensureEmployeeServiceBookNo(employeeId: string, current: string | null | undefined): Promise<string> {
+export async function ensureEmployeeServiceBookNo(employeeId: string, current: string | null | undefined): Promise<string> {
   const existing = current?.trim();
   if (existing) return existing;
   const allocated = await allocateNextServiceBookNo();
@@ -539,6 +539,14 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
       }),
       { gap: 0.35 },
     );
+    const hasLtcEncashment = lr.ltcProposed === true && lr.ltcLeaveEncashment === true;
+    const encashDays = Number(lr.encashmentDays ?? 10) || 10;
+    if (hasLtcEncashment) {
+      writeLeft(
+        `The LTC application has been received, wherein the applicant has opted to avail Leave Encashment for a period of ${encashDays} days.`,
+        { gap: 0.35 },
+      );
+    }
     writeLeft(
       buildSanctionContinuationParagraph({
         gender: emp.gender,
@@ -548,16 +556,26 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
       }),
       { gap: 0.35 },
     );
-    writeLeft(
-      buildSanctionBalanceCertificateParagraph({
-        leaveTypeLabel,
-        leaveType: lr.leaveType,
-        balanceAfter,
-        setOffDaysAfter,
-        toDate: lr.toDate,
-      }),
-      { gap: 0.55 },
-    );
+    if (hasLtcEncashment && lr.leaveType === "EL" && balanceAfter != null) {
+      const totalAvail = balanceAfter + (setOffDaysAfter ?? 0);
+      const baseDays = Math.max(0, totalAvail - encashDays);
+      const asOnStr = formatLeaveOrderDate(lr.toDate);
+      writeLeft(
+        `Certified that the balance earned leave after sanctioning the above leave is ${baseDays} (+${encashDays}) days as on ${asOnStr}.`,
+        { gap: 0.55 },
+      );
+    } else {
+      writeLeft(
+        buildSanctionBalanceCertificateParagraph({
+          leaveTypeLabel,
+          leaveType: lr.leaveType,
+          balanceAfter,
+          setOffDaysAfter,
+          toDate: lr.toDate,
+        }),
+        { gap: 0.55 },
+      );
+    }
   }
 
   const signatureBuffer = await readUploadedLeaveOrderSignatureBuffer();

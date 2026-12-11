@@ -222,6 +222,7 @@ export const SIDEBAR_MENU_GROUPS: SidebarMenuGroup[] = [
       { title: "Posting updates", icon: MapPin, href: "/hr/posting-updates", menuKey: "m01_posting_updates", requirePermission: { module: "M-01", action: "Read" } },
       { title: "Designation master", icon: Briefcase, href: "/hr/designations", menuKey: "m01_designations", requirePermission: { module: "M-01", action: "Read" } },
       { title: "Leave requests (M-01)", icon: Calendar, href: "/hr/leaves", menuKey: "m01_leaves", requirePermission: { module: "M-01", action: "Read" } },
+      { title: "LTC status update", icon: FileCheck, href: "/hr/ltc-status-update", menuKey: "m01_ltc_status_update", requirePermission: { module: "M-01", action: "Read" } },
       { title: "Leave opening balances", icon: CalendarDays, href: "/hr/leave-balances", menuKey: "m01_leave_balances", requirePermission: { module: "M-01", action: "Read" } },
       { title: "Import leave balances", icon: CalendarDays, href: "/hr/leave-balances/import", menuKey: "m01_import_leave_balances", requirePermission: { module: "M-01", action: "Update" } },
       { title: "Holiday calendar", icon: Calendar, href: "/hr/holiday-calendar", menuKey: "m01_holiday_calendar", requirePermission: { module: "M-01", action: "Read" } },

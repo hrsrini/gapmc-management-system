@@ -6,6 +6,14 @@
 import type { Express, Response, Request } from "express";
 import path from "path";
 import { eq, desc, or, and, gte, lte, isNotNull, asc, sql, ilike, inArray } from "drizzle-orm";
+import { generateLtcLeaveEncashmentOrderPdf } from "./hr-ltc-encashment-order-pdf";
+import {
+  LTC_ENCASHMENT_ORDER_FILENAME,
+  LTC_ENCASHMENT_REQUIRED_DAYS,
+  LTC_REJECTED_BLOCKING_MESSAGE,
+  buildLtcEncashmentServiceBookText,
+  computeInclusiveCalendarDays,
+} from "@shared/hr-ltc-encashment";
 import multer from "multer";
 import { db } from "./db";
 import {
@@ -2635,6 +2643,70 @@ export function registerHrRoutes(app: Express) {
         await db.update(employees).set(payUpdates).where(eq(employees.id, employeeId));
       }
 
+      // Part A: LTC & Leave Encashment server-side validation
+      const ltcProposed = body.ltcProposed === true;
+      const ltcLeaveEncashment = body.ltcLeaveEncashment === true;
+      if (ltcLeaveEncashment && !ltcProposed) {
+        return sendApiError(
+          res,
+          400,
+          "HR_LTC_ENCASHMENT_REQUIRES_LTC",
+          "Leave encashment can be availed only when LTC proposed is Yes.",
+        );
+      }
+      const ltcBlockYearTrim =
+        ltcProposed && body.ltcBlockYear != null ? String(body.ltcBlockYear).trim() : "";
+      if (ltcProposed && !ltcBlockYearTrim) {
+        return sendApiError(
+          res,
+          400,
+          "HR_LTC_BLOCK_YEAR_REQUIRED",
+          "Enter the LTC block year (Form-1 item 10).",
+        );
+      }
+      let encashmentFromDate: string | null = null;
+      let encashmentToDate: string | null = null;
+      let encashmentDays: number | null = null;
+      let ltcFormFileUrl: string | null = null;
+      let ltcFormFileName: string | null = null;
+
+      if (ltcProposed && ltcLeaveEncashment) {
+        const ef = body.encashmentFromDate ? normalizeIsoCalendarYmd(body.encashmentFromDate) : null;
+        const et = body.encashmentToDate ? normalizeIsoCalendarYmd(body.encashmentToDate) : null;
+        if (!ef) {
+          return sendApiError(res, 400, "HR_LTC_ENCASHMENT_FROM_REQUIRED", "Enter the encashment From Date.");
+        }
+        if (!et) {
+          return sendApiError(res, 400, "HR_LTC_ENCASHMENT_TO_REQUIRED", "Enter the encashment To Date.");
+        }
+        const days = computeInclusiveCalendarDays(ef, et);
+        if (days == null || days < 0) {
+          return sendApiError(res, 400, "HR_LTC_ENCASHMENT_DATE_ORDER", "To Date cannot be earlier than From Date.");
+        }
+        if (days !== LTC_ENCASHMENT_REQUIRED_DAYS) {
+          return sendApiError(
+            res,
+            400,
+            "HR_LTC_ENCASHMENT_EXACT_DAYS",
+            `Leave encashment must be exactly ${LTC_ENCASHMENT_REQUIRED_DAYS} days. Adjust the From or To Date.`,
+          );
+        }
+        const formUrl = body.ltcFormFileUrl != null ? String(body.ltcFormFileUrl).trim() : "";
+        if (!formUrl) {
+          return sendApiError(
+            res,
+            400,
+            "HR_LTC_FORM_REQUIRED",
+            "Attach the scanned copy of the filled-in LTC form.",
+          );
+        }
+        encashmentFromDate = ef;
+        encashmentToDate = et;
+        encashmentDays = days;
+        ltcFormFileUrl = formUrl;
+        ltcFormFileName = body.ltcFormFileName != null ? String(body.ltcFormFileName).trim() || null : null;
+      }
+
       const id = nanoid();
       await db.insert(leaveRequests).values({
         id,
@@ -2655,12 +2727,14 @@ export function registerHrRoutes(app: Express) {
         debitDays,
         substituteEmployeeId: body.substituteEmployeeId ? String(body.substituteEmployeeId).trim() : null,
         addressDuringLeave: body.addressDuringLeave ? String(body.addressDuringLeave).trim() : null,
-        ltcProposed: body.ltcProposed === true,
-        ltcBlockYear:
-          body.ltcProposed === true && body.ltcBlockYear != null && String(body.ltcBlockYear).trim() !== ""
-            ? String(body.ltcBlockYear).trim()
-            : null,
-        ltcLeaveEncashment: body.ltcProposed === true && body.ltcLeaveEncashment === true,
+        ltcProposed,
+        ltcBlockYear: ltcProposed ? ltcBlockYearTrim : null,
+        ltcLeaveEncashment: ltcProposed && ltcLeaveEncashment,
+        encashmentFromDate,
+        encashmentToDate,
+        encashmentDays,
+        ltcFormFileUrl,
+        ltcFormFileName,
         refundUndertakingI:
           body.refundUndertakingI != null && String(body.refundUndertakingI).trim() !== ""
             ? String(body.refundUndertakingI).trim()
@@ -4649,6 +4723,318 @@ export function registerHrRoutes(app: Express) {
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to import leave balances");
+    }
+  });
+
+  // ----- Part C & D: LTC Status Update & Generated LTC Leave Encashment Order -----
+  app.get("/api/hr/ltc-encashment", async (_req, res) => {
+    try {
+      const lrRows = await db
+        .select()
+        .from(leaveRequests)
+        .where(and(eq(leaveRequests.ltcProposed, true), eq(leaveRequests.ltcLeaveEncashment, true)))
+        .orderBy(desc(leaveRequests.appliedAt), desc(leaveRequests.fromDate));
+
+      const allEmps = await db.select().from(employees);
+      const empById = new Map(allEmps.map((e) => [e.id, e]));
+      const allYards = await db.select().from(yards);
+      const yardById = new Map(allYards.map((y) => [y.id, y]));
+      const elBalances = await db
+        .select()
+        .from(employeeLeaveBalances)
+        .where(eq(employeeLeaveBalances.leaveType, "EL"));
+      const balByEmpId = new Map(
+        elBalances.map((b) => [b.employeeId, Number(b.balanceDays ?? 0) + Number(b.setOffDays ?? 0)]),
+      );
+
+      const items = lrRows.map((lr) => {
+        const emp = empById.get(lr.employeeId);
+        const yard = emp?.yardId ? yardById.get(emp.yardId) : undefined;
+        const empName = emp
+          ? [emp.firstName, emp.middleName, emp.surname].filter(Boolean).join(" ").trim() || emp.empId || emp.id
+          : lr.employeeId;
+        const stage = lr.encashmentProcessed === true ? "processed" : "pending";
+        return {
+          ...lr,
+          employeeName: empName,
+          employeeEmpId: emp?.empId ?? null,
+          designation: emp?.designation ?? "—",
+          officeName: yard?.name ?? "Head Office",
+          currentElBalance: balByEmpId.get(lr.employeeId) ?? 0,
+          stage,
+        };
+      });
+
+      res.json(items);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to load LTC encashment applications");
+    }
+  });
+
+  app.post("/api/hr/ltc-encashment/:id/decision", async (req, res) => {
+    try {
+      const id = req.params.id;
+      const [lr] = await db.select().from(leaveRequests).where(eq(leaveRequests.id, id)).limit(1);
+      if (!lr) {
+        return sendApiError(res, 404, "HR_LEAVE_NOT_FOUND", "Leave application not found");
+      }
+      if (lr.ltcProposed !== true || lr.ltcLeaveEncashment !== true) {
+        return sendApiError(
+          res,
+          400,
+          "HR_LTC_NOT_ENCASHMENT_APP",
+          "This leave application does not have LTC Leave Encashment requested.",
+        );
+      }
+      // Idempotency lock (C5 & D4): process once only.
+      if (lr.encashmentProcessed === true) {
+        return sendApiError(
+          res,
+          409,
+          "HR_LTC_ALREADY_PROCESSED",
+          "This LTC Leave Encashment application has already been processed and is locked.",
+        );
+      }
+
+      const body = req.body ?? {};
+      const ltcStatus = String(body.ltcStatus ?? "").trim();
+      const ltcOrderNo = String(body.ltcOrderNo ?? "").trim();
+      const ltcOrderDate = normalizeIsoCalendarYmd(body.ltcOrderDate);
+      const ltcOrderFileUrl = String(body.ltcOrderFileUrl ?? "").trim();
+      const ltcOrderFileName = body.ltcOrderFileName ? String(body.ltcOrderFileName).trim() : null;
+
+      const encashmentStatus = String(body.encashmentStatus ?? "").trim();
+      const encashmentOrderNo = String(body.encashmentOrderNo ?? "").trim();
+      const encashmentOrderDate = normalizeIsoCalendarYmd(body.encashmentOrderDate);
+      const encashmentOrderFileUrl = String(body.encashmentOrderFileUrl ?? "").trim();
+      const encashmentOrderFileName = body.encashmentOrderFileName ? String(body.encashmentOrderFileName).trim() : null;
+
+      const todayYmd = new Date().toISOString().slice(0, 10);
+
+      if (ltcStatus !== "Approved" && ltcStatus !== "Rejected") {
+        return sendApiError(res, 400, "HR_LTC_STATUS_REQUIRED", "Select Approved or Rejected for LTC application.");
+      }
+      if (!ltcOrderFileUrl) {
+        return sendApiError(res, 400, "HR_LTC_ORDER_FILE_REQUIRED", "Upload the LTC order copy.");
+      }
+      if (!ltcOrderNo) {
+        return sendApiError(res, 400, "HR_LTC_ORDER_NO_REQUIRED", "Enter the LTC order code or number.");
+      }
+      if (!ltcOrderDate) {
+        return sendApiError(res, 400, "HR_LTC_ORDER_DATE_REQUIRED", "Enter the LTC order date.");
+      }
+      if (ltcOrderDate > todayYmd) {
+        return sendApiError(res, 400, "HR_LTC_ORDER_DATE_FUTURE", "Order date cannot be in the future.");
+      }
+
+      if (encashmentStatus !== "Approved" && encashmentStatus !== "Rejected") {
+        return sendApiError(res, 400, "HR_ENCASH_STATUS_REQUIRED", "Select Approved or Rejected for Leave encashment.");
+      }
+      if (ltcStatus === "Rejected" && encashmentStatus === "Approved") {
+        return sendApiError(res, 400, "HR_ENCASH_BLOCKED_BY_LTC_REJECT", LTC_REJECTED_BLOCKING_MESSAGE);
+      }
+      if (!encashmentOrderFileUrl) {
+        return sendApiError(res, 400, "HR_ENCASH_ORDER_FILE_REQUIRED", "Upload the encashment order copy.");
+      }
+      if (!encashmentOrderNo) {
+        return sendApiError(res, 400, "HR_ENCASH_ORDER_NO_REQUIRED", "Enter the encashment order code or number.");
+      }
+      if (!encashmentOrderDate) {
+        return sendApiError(res, 400, "HR_ENCASH_ORDER_DATE_REQUIRED", "Enter the encashment order date.");
+      }
+      if (encashmentOrderDate > todayYmd) {
+        return sendApiError(res, 400, "HR_ENCASH_ORDER_DATE_FUTURE", "Order date cannot be in the future.");
+      }
+
+      const ts = new Date().toISOString();
+      const encashDays = Number(lr.encashmentDays ?? LTC_ENCASHMENT_REQUIRED_DAYS) || LTC_ENCASHMENT_REQUIRED_DAYS;
+
+      // Persist Section A & B fields first so Order 2 generator can read ltcOrderNo / ltcOrderDate.
+      await db
+        .update(leaveRequests)
+        .set({
+          ltcStatus,
+          ltcOrderNo,
+          ltcOrderDate,
+          ltcOrderFileUrl,
+          ltcOrderFileName,
+          encashmentStatus,
+          encashmentOrderNo,
+          encashmentOrderDate,
+          encashmentOrderFileUrl,
+          encashmentOrderFileName,
+        })
+        .where(eq(leaveRequests.id, id));
+
+      let generatedOrderNo: string | null = null;
+      let generatedOrderDate: string | null = null;
+      let generatedOrderDocId: string | null = null;
+      let serviceBookEntryId: string | null = null;
+      let balanceBefore: number | null = null;
+      let balanceAfter: number | null = null;
+
+      if (encashmentStatus === "Approved") {
+        // 1. Deduct 10 days from Earned Leave balance
+        const [balRow] = await db
+          .select()
+          .from(employeeLeaveBalances)
+          .where(and(eq(employeeLeaveBalances.employeeId, lr.employeeId), eq(employeeLeaveBalances.leaveType, "EL")))
+          .limit(1);
+
+        const curBal = Number(balRow?.balanceDays ?? 0);
+        const curSetOff = Number(balRow?.setOffDays ?? 0);
+        balanceBefore = curBal + curSetOff;
+
+        let rem = encashDays;
+        let nextSetOff = curSetOff;
+        let nextBal = curBal;
+        if (nextSetOff > 0) {
+          const take = Math.min(nextSetOff, rem);
+          nextSetOff -= take;
+          rem -= take;
+        }
+        nextBal = Math.max(0, nextBal - rem);
+        balanceAfter = nextBal + nextSetOff;
+
+        if (balRow) {
+          await db
+            .update(employeeLeaveBalances)
+            .set({
+              balanceDays: nextBal,
+              setOffDays: nextSetOff,
+              updatedAt: ts,
+            })
+            .where(eq(employeeLeaveBalances.id, balRow.id));
+        }
+
+        // 2. Post Service Book entry (C4 wording)
+        serviceBookEntryId = nanoid();
+        const sbText = buildLtcEncashmentServiceBookText(encashmentOrderNo, encashmentOrderDate);
+        await db.insert(serviceBookEntries).values({
+          id: serviceBookEntryId,
+          employeeId: lr.employeeId,
+          section: "History",
+          content: {
+            type: "ltc_leave_encashment",
+            leaveRequestId: lr.id,
+            encashmentDays: encashDays,
+            orderNo: encashmentOrderNo,
+            orderDate: encashmentOrderDate,
+            ltcOrderNo,
+            ltcOrderDate,
+            balanceBefore,
+            balanceAfter,
+            text: sbText,
+          },
+          isImmutable: true,
+          status: "Approved",
+          doUser: req.user?.id ?? null,
+          dvUser: null,
+          approvedBy: req.user?.id ?? null,
+          approvedAt: ts,
+          rejectionReasonCode: null,
+          rejectionRemarks: null,
+          workflowRevisionCount: 0,
+        });
+
+        // 3. Generate Order 2 (LTC_Leave_Encashment_Order.pdf) & post to employee Documents
+        const generated = await generateLtcLeaveEncashmentOrderPdf(id, {
+          revisedBalanceDays: balanceAfter,
+        });
+        generatedOrderNo = generated.orderNo;
+        generatedOrderDate = generated.orderDate;
+
+        const storedFileName = `ltc-encashment-order-${id}.pdf`;
+        const blobKey = `${lr.employeeId}/${storedFileName}`;
+        await writeEmployeeDocumentBuffer(lr.employeeId, storedFileName, generated.buffer);
+
+        generatedOrderDocId = nanoid();
+        await db.insert(employeeDocuments).values({
+          id: generatedOrderDocId,
+          employeeId: lr.employeeId,
+          docType: "LTC_Leave_Encashment_Order",
+          fileName: LTC_ENCASHMENT_ORDER_FILENAME,
+          mimeType: "application/pdf",
+          sizeBytes: generated.buffer.length,
+          blobKey,
+          status: "Approved",
+          uploadedBy: req.user?.id ?? null,
+          createdAt: ts,
+        });
+      }
+
+      // Lock the application (encashment_processed = true)
+      await db
+        .update(leaveRequests)
+        .set({
+          generatedEncashmentOrderNo: generatedOrderNo,
+          generatedEncashmentOrderDate: generatedOrderDate,
+          generatedEncashmentOrderFileUrl: generatedOrderNo ? `/api/hr/leaves/${id}/ltc-encashment-order` : null,
+          generatedEncashmentOrderDocId: generatedOrderDocId,
+          encashmentProcessed: true,
+          encashmentProcessedAt: ts,
+          encashmentProcessedBy: req.user?.id ?? null,
+          encashmentServiceBookEntryId: serviceBookEntryId,
+        })
+        .where(eq(leaveRequests.id, id));
+
+      const [updated] = await db.select().from(leaveRequests).where(eq(leaveRequests.id, id)).limit(1);
+
+      writeAuditLog(req, {
+        module: "HR",
+        action: "LtcEncashmentDecision",
+        recordId: id,
+        afterValue: {
+          ltcStatus,
+          encashmentStatus,
+          ltcOrderNo,
+          encashmentOrderNo,
+          generatedOrderNo,
+          balanceBefore,
+          balanceAfter,
+        },
+      }).catch(() => {});
+
+      res.json({
+        leaveRequest: updated,
+        balanceBefore,
+        balanceAfter,
+        generatedOrderNo,
+        generatedOrderDate,
+        generatedOrderUrl: generatedOrderNo ? `/api/hr/leaves/${id}/ltc-encashment-order` : null,
+      });
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to save LTC encashment decision");
+    }
+  });
+
+  app.get("/api/hr/leaves/:id/ltc-encashment-order", async (req, res) => {
+    try {
+      const id = req.params.id;
+      const [lr] = await db.select().from(leaveRequests).where(eq(leaveRequests.id, id)).limit(1);
+      if (!lr) {
+        return sendApiError(res, 404, "HR_LEAVE_NOT_FOUND", "Leave request not found");
+      }
+      if (lr.encashmentStatus !== "Approved" || lr.encashmentProcessed !== true) {
+        return sendApiError(
+          res,
+          404,
+          "HR_LTC_ORDER_NOT_GENERATED",
+          "LTC Leave Encashment Order is only available after encashment is approved.",
+        );
+      }
+      const { buffer } = await generateLtcLeaveEncashmentOrderPdf(id, {
+        existingOrderNo: lr.generatedEncashmentOrderNo,
+        existingOrderDate: lr.generatedEncashmentOrderDate,
+      });
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `inline; filename="${LTC_ENCASHMENT_ORDER_FILENAME}"`);
+      res.send(buffer);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to generate LTC Leave Encashment Order PDF");
     }
   });
 }

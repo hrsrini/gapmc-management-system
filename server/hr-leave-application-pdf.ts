@@ -272,6 +272,9 @@ function renderForm1(
     ltcProposed: boolean;
     ltcBlockYear: string;
     ltcLeaveEncashment: boolean;
+    encashmentFromDate: string | null;
+    encashmentToDate: string | null;
+    encashmentDays: number | null;
     addressDuringLeave: string;
     leaveHq: string;
     substituteLabel: string;
@@ -358,9 +361,15 @@ function renderForm1(
   form1Row(doc, "9", "Date of return from last leave and the nature and period of that leave", ctx.lastLeave);
 
   const blockYear = blankOr(ctx.ltcBlockYear, "_______");
-  const ltcText = ctx.ltcProposed
-    ? `I propose to avail myself of leave travel concession for the block year ${blockYear} ensuing leave. Leave Encashment: ${ctx.ltcLeaveEncashment ? "Yes" : "No"}.`
+  let ltcText = ctx.ltcProposed
+    ? `I propose to avail myself of leave travel concession for the block year ${blockYear} ensuing leave.`
     : `I do not propose to avail myself of leave travel concession for the block year ${blockYear} ensuing leave.`;
+  if (ctx.ltcProposed && ctx.ltcLeaveEncashment) {
+    const encFrom = ctx.encashmentFromDate ? fmtDate(ctx.encashmentFromDate) : "—";
+    const encTo = ctx.encashmentToDate ? fmtDate(ctx.encashmentToDate) : "—";
+    const encDays = ctx.encashmentDays ?? 10;
+    ltcText += `\n10-A: Leave Encashment : Yes\n10-B: Leave Encashment : Earned Leave from ${encFrom} to ${encTo} (${encDays} day(s))`;
+  }
   form1Row(doc, "10", "Leave Travel Concession", ltcText);
   form1Row(doc, "11", "Address during the leave period", ctx.addressDuringLeave || "—");
   if (ctx.leaveHq) form1Row(doc, "11A", "Leave headquarters / destination", ctx.leaveHq);
@@ -681,6 +690,9 @@ export async function generateLeaveApplicationPdf(
       ltcProposed: lr.ltcProposed === true,
       ltcBlockYear: lr.ltcBlockYear ?? "",
       ltcLeaveEncashment: lr.ltcLeaveEncashment === true,
+      encashmentFromDate: lr.encashmentFromDate ?? null,
+      encashmentToDate: lr.encashmentToDate ?? null,
+      encashmentDays: lr.encashmentDays ?? null,
       addressDuringLeave: lr.addressDuringLeave ?? "",
       leaveHq: lr.leaveHq ?? "",
       substituteLabel,
