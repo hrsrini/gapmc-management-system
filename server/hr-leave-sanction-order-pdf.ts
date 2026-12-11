@@ -559,9 +559,14 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
     if (hasLtcEncashment && lr.leaveType === "EL" && balanceAfter != null) {
       const totalAvail = balanceAfter + (setOffDaysAfter ?? 0);
       const baseDays = Math.max(0, totalAvail - encashDays);
-      const asOnStr = formatLeaveOrderDate(lr.toDate);
       writeLeft(
-        `Certified that the balance earned leave after sanctioning the above leave is ${baseDays} (+${encashDays}) days as on ${asOnStr}.`,
+        buildSanctionBalanceCertificateParagraph({
+          leaveTypeLabel,
+          leaveType: lr.leaveType,
+          balanceAfter: baseDays,
+          setOffDaysAfter: encashDays,
+          toDate: lr.toDate,
+        }),
         { gap: 0.55 },
       );
     } else {

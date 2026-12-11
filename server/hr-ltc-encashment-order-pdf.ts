@@ -5,6 +5,7 @@ import { employees, leaveRequests, employeeLeaveBalances, yards } from "@shared/
 import { eq, and } from "drizzle-orm";
 import {
   buildDefaultSanctionCopyTo,
+  buildSanctionBalanceCertificateParagraph,
   buildSanctionContinuationParagraph,
   classifyLeaveYardKind,
   applySalutationsToCopyToLines,
@@ -209,9 +210,14 @@ export async function generateLtcLeaveEncashmentOrderPdf(
     );
 
     // Certified balance (revised balance after 10-day deduction, without "(+10)")
-    const asOnDate = formatLeaveOrderDate(lr.toDate || orderDate);
     writeJustified(
-      `Certified that the balance earned leave after sanctioning the above leave is ${revisedBalance} days as on ${asOnDate}.`,
+      buildSanctionBalanceCertificateParagraph({
+        leaveTypeLabel: "Earned Leave",
+        leaveType: "EL",
+        balanceAfter: revisedBalance,
+        setOffDaysAfter: 0,
+        toDate: lr.toDate || orderDate,
+      }),
       0.8,
     );
 
