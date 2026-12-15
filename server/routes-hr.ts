@@ -4422,6 +4422,16 @@ export function registerHrRoutes(app: Express) {
           "Cancellation Order is only available for cancelled leave applications",
         );
       }
+      // Only Approved→Cancelled leaves get a cancellation order (prior sanction fileNo / stored order).
+      const hadSanction = Boolean(String(lr.fileNo ?? "").trim() || String(lr.cancellationOrderNo ?? "").trim());
+      if (!hadSanction) {
+        return sendApiError(
+          res,
+          400,
+          "LEAVE_CANCELLATION_ORDER_NA",
+          "Cancellation Order applies only when an approved sanction is cancelled.",
+        );
+      }
       const blobKey = cancellationOrderBlobKey(id);
       const store = getUploadBlobStore();
       let buffer: Buffer | null = await store.get(blobKey);

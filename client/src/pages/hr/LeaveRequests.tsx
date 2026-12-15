@@ -1343,7 +1343,8 @@ export default function LeaveRequests() {
               Print form
             </Button>
           )}
-          {r.status === "Cancelled" && (
+          {r.status === "Cancelled" &&
+            (r.cancellationOrderNo || r.cancellationOrderPdfUrl || r.fileNo) && (
             <Button
               size="sm"
               variant="outline"
