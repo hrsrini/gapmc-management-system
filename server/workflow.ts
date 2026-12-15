@@ -368,11 +368,12 @@ export function serviceBookEntryAwaitingMyAction(
   return false;
 }
 
-// ----- M-01: Leave requests (Pending → Verified → Approved | Rejected; DV may return Verified → Pending; DO/Admin may cancel Pending) -----
+// ----- M-01: Leave requests (Pending → Verified → Approved | Rejected; DV may return Verified → Pending;
+// DO/Admin may cancel Pending; DA/Admin may cancel Verified or Approved with balance restore on Approved) -----
 const LEAVE_REQUEST_FLOW: Record<string, string[]> = {
   Pending: ["Verified", "Cancelled"],
-  Verified: ["Approved", "Rejected", "Pending"],
-  Approved: [],
+  Verified: ["Approved", "Rejected", "Pending", "Cancelled"],
+  Approved: ["Cancelled"],
   Rejected: [],
   Cancelled: [],
   Superseded: [],
@@ -404,6 +405,13 @@ export function canTransitionLeaveRequest(
   }
   if (currentStatus === "Verified" && newStatus === "Pending") {
     return hasRole(user, DV) ? { allowed: true } : { allowed: false };
+  }
+  // Cancel after verify/approve: DA (or Admin above) — restores balance when cancelling Approved.
+  if (
+    (currentStatus === "Verified" || currentStatus === "Approved") &&
+    newStatus === "Cancelled"
+  ) {
+    return hasRole(user, DA) ? { allowed: true } : { allowed: false };
   }
   return { allowed: false };
 }

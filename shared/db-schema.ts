@@ -775,6 +775,12 @@ export const leaveRequests = gapmc.table("leave_requests", {
   isRetrospective: boolean("is_retrospective").default(false),
   cancelledAt: text("cancelled_at"),
   cancelledBy: text("cancelled_by"),
+  /** Reason for cancelling a Pending / Verified / Approved leave (audit). */
+  cancelReason: text("cancel_reason"),
+  /** System-generated cancellation order number (same ADM series when cancelling Approved leave). */
+  cancellationOrderNo: text("cancellation_order_no"),
+  cancellationOrderDate: text("cancellation_order_date"),
+  cancellationOrderPdfUrl: text("cancellation_order_pdf_url"),
   doUser: text("do_user"),
   dvUser: text("dv_user"),
   approvedBy: text("approved_by"),

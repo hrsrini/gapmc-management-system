@@ -77,6 +77,10 @@ interface LeaveRequest {
   isRetrospective?: boolean | null;
   cancelledAt?: string | null;
   cancelledBy?: string | null;
+  cancelReason?: string | null;
+  cancellationOrderNo?: string | null;
+  cancellationOrderDate?: string | null;
+  cancellationOrderPdfUrl?: string | null;
   doUser?: string | null;
   dvUser?: string | null;
   approvedBy?: string | null;
@@ -744,6 +748,9 @@ export default function LeaveRequests() {
   const [rejectRemarks, setRejectRemarks] = useState("");
   const [returnLeaveId, setReturnLeaveId] = useState<string | null>(null);
   const [returnRemarks, setReturnRemarks] = useState("");
+  const [cancelLeaveId, setCancelLeaveId] = useState<string | null>(null);
+  const [cancelLeaveStatus, setCancelLeaveStatus] = useState<string>("");
+  const [cancelReason, setCancelReason] = useState("");
   const [verifyLeaveId, setVerifyLeaveId] = useState<string | null>(null);
   const [verifyRemarks, setVerifyRemarks] = useState("");
   const [verifyCopyToRows, setVerifyCopyToRows] = useState<string[]>([""]);
@@ -1112,11 +1119,21 @@ export default function LeaveRequests() {
       queryClient.invalidateQueries({ queryKey: ["/api/hr/leaves"] });
       queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0] ?? "").startsWith("/api/hr/leaves") });
       queryClient.invalidateQueries({ queryKey: ["/api/hr/leave-balances"] });
-      toast({ title: "Status updated", description: `Leave request set to ${vars.status}.` });
+      const cancelledApproved =
+        vars.status === "Cancelled" && String(vars.cancelReason ?? "").trim() !== "";
+      toast({
+        title: cancelledApproved ? "Leave cancelled" : "Status updated",
+        description: cancelledApproved
+          ? "Leave cancelled. Balance restored where applicable; cancellation order will be available under Actions."
+          : `Leave request set to ${vars.status}.`,
+      });
       setRejectId(null);
       setRejectRemarks("");
       setReturnLeaveId(null);
       setReturnRemarks("");
+      setCancelLeaveId(null);
+      setCancelLeaveStatus("");
+      setCancelReason("");
       setVerifyLeaveId(null);
       setVerifyRemarks("");
       setVerifyCopyToRows([""]);
@@ -1199,6 +1216,8 @@ export default function LeaveRequests() {
 
   const showActions = canVerify || canApprove;
   const canCancel = roles.includes("DO") || roles.includes("ADMIN");
+  /** DA/Admin may cancel Verified or Approved leave (Approved restores balance + cancellation order). */
+  const canCancelApproved = roles.includes("DA") || roles.includes("ADMIN");
 
   const columns = useMemo((): ReportTableColumn[] => {
     const base: ReportTableColumn[] = [
@@ -1211,7 +1230,14 @@ export default function LeaveRequests() {
     ];
     if (
       showActions ||
-      (list ?? []).some((r) => r.status === "Approved" || r.status === "Pending" || r.status === "Verified" || r.status === "Rejected")
+      (list ?? []).some(
+        (r) =>
+          r.status === "Approved" ||
+          r.status === "Pending" ||
+          r.status === "Verified" ||
+          r.status === "Rejected" ||
+          r.status === "Cancelled",
+      )
     ) {
       base.push({ key: "_actions", header: "Actions" });
     }
@@ -1293,9 +1319,19 @@ export default function LeaveRequests() {
           {r.supersededByLeaveId ? (
             <span className="text-xs text-muted-foreground">Superseded by revision</span>
           ) : null}
+          {r.status === "Cancelled" && r.cancelReason ? (
+            <span className="text-xs text-muted-foreground whitespace-normal break-words" title={r.cancelReason}>
+              Cancel: {r.cancelReason}
+            </span>
+          ) : null}
         </div>
       ),
-      _actions: showActions || r.status === "Approved" || r.status === "Pending" || r.status === "Verified" ? (
+      _actions:
+        showActions ||
+        r.status === "Approved" ||
+        r.status === "Pending" ||
+        r.status === "Verified" ||
+        r.status === "Cancelled" ? (
         <div className="flex flex-wrap gap-1">
           {r.status !== "Cancelled" && (
             <Button
@@ -1305,6 +1341,17 @@ export default function LeaveRequests() {
             >
               <FileText className="h-3.5 w-3.5 mr-1" />
               Print form
+            </Button>
+          )}
+          {r.status === "Cancelled" && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => window.open(`/api/hr/leaves/${r.id}/cancellation-order`, "_blank")}
+              title={r.cancellationOrderNo ? `Order ${r.cancellationOrderNo}` : "Cancellation order"}
+            >
+              <FileText className="h-3.5 w-3.5 mr-1" />
+              Cancellation order
             </Button>
           )}
           {r.encashmentStatus === "Approved" && r.encashmentProcessed && (
@@ -1344,6 +1391,20 @@ export default function LeaveRequests() {
               disabled={statusMutation.isPending}
             >
               Cancel
+            </Button>
+          )}
+          {canCancelApproved && (r.status === "Verified" || r.status === "Approved") && (
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                setCancelLeaveId(r.id);
+                setCancelLeaveStatus(r.status);
+                setCancelReason("");
+              }}
+              disabled={statusMutation.isPending}
+            >
+              Cancel leave
             </Button>
           )}
           {showActions && canVerify && r.status === "Pending" && (
@@ -1534,7 +1595,7 @@ export default function LeaveRequests() {
       ) : null,
     };
     });
-  }, [list, employeeLabelById, employees, showActions, canVerify, canApprove, canCancel, canSubmitNew, roles, statusMutation.isPending, updateMutation.isPending, rejoinMutation.isPending, joiningAckMutation.isPending]);
+  }, [list, employeeLabelById, employees, showActions, canVerify, canApprove, canCancel, canCancelApproved, canSubmitNew, roles, statusMutation.isPending, updateMutation.isPending, rejoinMutation.isPending, joiningAckMutation.isPending, yardById]);
 
   if (isError) {
     return (
@@ -2451,6 +2512,73 @@ export default function LeaveRequests() {
               }}
             >
               Reject
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={cancelLeaveId != null}
+        onOpenChange={(o) => {
+          if (!o) {
+            setCancelLeaveId(null);
+            setCancelLeaveStatus("");
+            setCancelReason("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {cancelLeaveStatus === "Approved" ? "Cancel approved leave" : "Cancel verified leave"}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <p className="text-sm text-muted-foreground">
+              {cancelLeaveStatus === "Approved"
+                ? "This will cancel the sanction, restore the leave balance under the same leave category, and issue a cancellation order."
+                : "This will cancel the verified leave application before sanction. Enter the reason for cancellation."}
+            </p>
+            <div className="space-y-1.5">
+              <Label htmlFor="cancel-leave-reason">Cancellation reason</Label>
+              <Textarea
+                id="cancel-leave-reason"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                rows={3}
+                placeholder="e.g. Erroneously applied / approved; employee did not avail leave"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setCancelLeaveId(null);
+                setCancelLeaveStatus("");
+                setCancelReason("");
+              }}
+              disabled={statusMutation.isPending}
+            >
+              Back
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={
+                cancelLeaveId == null ||
+                statusMutation.isPending ||
+                cancelReason.trim().length < 3
+              }
+              onClick={() => {
+                if (!cancelLeaveId) return;
+                statusMutation.mutate({
+                  id: cancelLeaveId,
+                  status: "Cancelled",
+                  cancelReason: cancelReason.trim(),
+                });
+              }}
+            >
+              Confirm cancellation
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -7,6 +7,7 @@ import type { Express, Response, Request } from "express";
 import path from "path";
 import { eq, desc, or, and, gte, lte, isNotNull, asc, sql, ilike, inArray } from "drizzle-orm";
 import { generateLtcLeaveEncashmentOrderPdf } from "./hr-ltc-encashment-order-pdf";
+import { generateLeaveCancellationOrderPdf } from "./hr-leave-cancellation-order-pdf";
 import {
   LTC_ENCASHMENT_ORDER_FILENAME,
   LTC_ENCASHMENT_REQUIRED_DAYS,
@@ -265,6 +266,10 @@ function sanctionOrderBlobKey(leaveRequestId: string): string {
   return assertSafeUploadRelativeKey(`leaves/sanction-orders/${leaveRequestId}.pdf`);
 }
 
+function cancellationOrderBlobKey(leaveRequestId: string): string {
+  return assertSafeUploadRelativeKey(`leaves/cancellation-orders/${leaveRequestId}.pdf`);
+}
+
 async function notifyLeaveStatusChange(
   leaveRow: { id: string; employeeId: string; leaveType: string; fromDate: string; toDate: string; status: string },
   actorLabel?: string,
@@ -506,6 +511,134 @@ async function generateAndEmailSanctionOrder(leaveId: string, employeeId: string
     });
   } catch (e) {
     console.error("Sanction order generate/email failed:", e);
+  }
+}
+
+async function appendLeaveCancellationServiceBookEntry(
+  leaveRow: {
+    id: string;
+    employeeId: string;
+    leaveType: string;
+    fromDate: string;
+    toDate: string;
+    debitDays?: number | null;
+    fileNo?: string | null;
+    cancellationOrderNo?: string | null;
+    cancelReason?: string | null;
+    doUser?: string | null;
+    dvUser?: string | null;
+  },
+  cancelledByUserId: string | null,
+): Promise<void> {
+  const ts = new Date().toISOString();
+  const leaveLabel =
+    LEAVE_SERVICE_BOOK_TYPE_LABELS[String(leaveRow.leaveType).trim().toUpperCase()] ?? leaveRow.leaveType;
+  const fromDisp = formatServiceBookYmd(leaveRow.fromDate);
+  const toDisp = formatServiceBookYmd(leaveRow.toDate);
+  const sanctionRef = leaveRow.fileNo?.trim() ? ` (Sanction Order No: ${leaveRow.fileNo.trim()})` : "";
+  const cancelRef = leaveRow.cancellationOrderNo?.trim()
+    ? ` Cancellation Order No: ${leaveRow.cancellationOrderNo.trim()}.`
+    : "";
+  const reasonText = leaveRow.cancelReason?.trim() ? ` Reason: ${leaveRow.cancelReason.trim()}.` : "";
+  const text = `${leaveLabel} leave cancelled for ${fromDisp} to ${toDisp}${sanctionRef}.${cancelRef}${reasonText} Leave balance restored.`;
+  await db.insert(serviceBookEntries).values({
+    id: nanoid(),
+    employeeId: leaveRow.employeeId,
+    section: "History",
+    content: {
+      type: "leave_cancellation",
+      leaveRequestId: leaveRow.id,
+      leaveType: leaveRow.leaveType,
+      leaveTypeLabel: leaveLabel,
+      fromDate: leaveRow.fromDate,
+      toDate: leaveRow.toDate,
+      debitDays: leaveRow.debitDays ?? null,
+      fileNo: leaveRow.fileNo ?? null,
+      cancellationOrderNo: leaveRow.cancellationOrderNo ?? null,
+      cancelReason: leaveRow.cancelReason ?? null,
+      text,
+    },
+    isImmutable: true,
+    status: "Approved",
+    doUser: leaveRow.doUser ?? null,
+    dvUser: leaveRow.dvUser ?? null,
+    approvedBy: cancelledByUserId,
+    approvedAt: ts,
+    rejectionReasonCode: null,
+    rejectionRemarks: null,
+    workflowRevisionCount: 0,
+    dvReturnRemarks: null,
+  });
+}
+
+async function linkCancellationOrderToEmployeeDocuments(
+  employeeId: string,
+  leaveId: string,
+  orderNo: string,
+  buffer: Buffer,
+): Promise<void> {
+  const stored = `lcn-${leaveId}.pdf`;
+  if (!isAllowedEmployeeDocumentFileName(stored)) return;
+  const blobKey = `employees/${employeeId}/${stored}`;
+  const displayName = `Leave Cancellation Order (${orderNo}).pdf`;
+  const ts = new Date().toISOString();
+  const [existing] = await db
+    .select()
+    .from(employeeDocuments)
+    .where(and(eq(employeeDocuments.employeeId, employeeId), eq(employeeDocuments.blobKey, blobKey)))
+    .limit(1);
+  if (existing) {
+    await writeEmployeeDocumentBuffer(employeeId, stored, buffer);
+    await db
+      .update(employeeDocuments)
+      .set({
+        docType: "Leave Cancellation Order",
+        fileName: displayName,
+        mimeType: "application/pdf",
+        sizeBytes: buffer.length,
+        status: "Approved",
+        createdAt: ts,
+      })
+      .where(eq(employeeDocuments.id, existing.id));
+    return;
+  }
+  await writeEmployeeDocumentBuffer(employeeId, stored, buffer);
+  await db.insert(employeeDocuments).values({
+    id: nanoid(),
+    employeeId,
+    docType: "Leave Cancellation Order",
+    fileName: displayName,
+    mimeType: "application/pdf",
+    sizeBytes: buffer.length,
+    blobKey,
+    status: "Approved",
+    uploadedBy: null,
+    createdAt: ts,
+  });
+}
+
+async function generateAndStoreLeaveCancellationOrder(leaveId: string): Promise<void> {
+  try {
+    const { buffer, orderNo, orderDate } = await generateLeaveCancellationOrderPdf(leaveId);
+    const store = getUploadBlobStore();
+    const blobKey = cancellationOrderBlobKey(leaveId);
+    await store.put(blobKey, buffer, "application/pdf");
+    const pdfUrl = `/api/hr/leaves/${leaveId}/cancellation-order`;
+    await db
+      .update(leaveRequests)
+      .set({
+        cancellationOrderNo: orderNo,
+        cancellationOrderDate: orderDate,
+        cancellationOrderPdfUrl: pdfUrl,
+      })
+      .where(eq(leaveRequests.id, leaveId));
+    const [lr] = await db.select().from(leaveRequests).where(eq(leaveRequests.id, leaveId)).limit(1);
+    if (!lr) return;
+    await linkCancellationOrderToEmployeeDocuments(lr.employeeId, leaveId, orderNo, buffer).catch((e) =>
+      console.error("Link cancellation order to employee documents failed:", e),
+    );
+  } catch (e) {
+    console.error("Leave cancellation order generate/store failed:", e);
   }
 }
 
@@ -2924,6 +3057,19 @@ export function registerHrRoutes(app: Express) {
         updates.cancelledBy = req.user?.id ?? null;
         updates.dvUser = null;
         updates.approvedBy = null;
+        const cancelReason =
+          body.cancelReason != null && String(body.cancelReason).trim() !== ""
+            ? String(body.cancelReason).trim()
+            : null;
+        if ((existing.status === "Approved" || existing.status === "Verified") && !cancelReason) {
+          return sendApiError(
+            res,
+            400,
+            "LEAVE_CANCEL_REASON_REQUIRED",
+            "Enter the reason for cancelling this leave application.",
+          );
+        }
+        if (cancelReason) updates.cancelReason = cancelReason;
       }
       if (dvReturnRemarks !== null) {
         updates.dvReturnRemarks = dvReturnRemarks;
@@ -3104,6 +3250,31 @@ export function registerHrRoutes(app: Express) {
       }
       try {
         await db.transaction(async (tx) => {
+          // Cancel Approved leave: restore balance once, then lock as Cancelled.
+          if (statusChange && newStatus === "Cancelled" && existing.status === "Approved") {
+            const hasRecordedSplit =
+              existing.debitFromSetOffDays != null || existing.debitFromBalanceDays != null;
+            const creditDays = hasRecordedSplit
+              ? Number(existing.debitFromSetOffDays ?? 0) + Number(existing.debitFromBalanceDays ?? 0)
+              : existing.debitDays != null
+                ? Number(existing.debitDays)
+                : calculateDebitDays({
+                    leaveType: existing.leaveType,
+                    fromDate: existing.fromDate,
+                    toDate: existing.toDate,
+                    halfDay: existing.halfDay,
+                  });
+            if (creditDays > 0) {
+              await creditLeaveBalanceOnReversal(tx, {
+                employeeId: existing.employeeId,
+                leaveType: existing.leaveType,
+                creditDays,
+                fromSetOff: existing.debitFromSetOffDays != null ? Number(existing.debitFromSetOffDays) : null,
+                fromBalance: existing.debitFromBalanceDays != null ? Number(existing.debitFromBalanceDays) : null,
+              });
+            }
+          }
+
           if (statusChange && newStatus === "Approved" && existing.status === "Verified") {
             // Always recompute — legacy PL/ML/EOL rows stored debitDays=0 before calendar debit was enabled.
             const debitDays = calculateDebitDays({
@@ -3239,6 +3410,13 @@ export function registerHrRoutes(app: Express) {
         if (row.status === "Approved" && existing.status === "Verified") {
           void appendLeaveServiceBookEntry(row, req.user?.id ?? null).catch((e) => console.error("Service book leave entry failed:", e));
           void generateAndEmailSanctionOrder(row.id, row.employeeId);
+        }
+        if (row.status === "Cancelled" && existing.status === "Approved") {
+          void (async () => {
+            await generateAndStoreLeaveCancellationOrder(row.id);
+            const [updated] = await db.select().from(leaveRequests).where(eq(leaveRequests.id, row.id)).limit(1);
+            await appendLeaveCancellationServiceBookEntry(updated ?? row, req.user?.id ?? null);
+          })().catch((e) => console.error("Leave cancellation order / service book failed:", e));
         }
       }
       res.json(row);
@@ -4223,6 +4401,75 @@ export function registerHrRoutes(app: Express) {
       const known =
         /not found|not approved|Service Book|required/i.test(msg) && !/internal|ECONN|timeout/i.test(msg);
       sendApiError(res, known ? 400 : 500, known ? "LEAVE_SANCTION_ORDER_FAILED" : "INTERNAL_ERROR", msg);
+    }
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // CANCELLATION ORDER PDF (/api/hr/leaves/:id/cancellation-order)
+  // ═══════════════════════════════════════════════════════════════════════
+
+  app.get("/api/hr/leaves/:id/cancellation-order", async (req, res) => {
+    try {
+      if (!requireLeaveRead(req, res)) return;
+      const { id } = req.params;
+      const [lr] = await db.select().from(leaveRequests).where(eq(leaveRequests.id, id)).limit(1);
+      if (!lr) return sendApiError(res, 404, "LEAVE_NOT_FOUND", "Leave request not found");
+      if (lr.status !== "Cancelled") {
+        return sendApiError(
+          res,
+          400,
+          "LEAVE_NOT_CANCELLED",
+          "Cancellation Order is only available for cancelled leave applications",
+        );
+      }
+      const blobKey = cancellationOrderBlobKey(id);
+      const store = getUploadBlobStore();
+      let buffer: Buffer | null = await store.get(blobKey);
+      let orderNo = String(lr.cancellationOrderNo ?? "").trim();
+      let orderDate = String(lr.cancellationOrderDate ?? "").trim();
+      if (!buffer) {
+        const docsCopy = await readEmployeeDocumentBuffer(lr.employeeId, `lcn-${id}.pdf`).catch(() => null);
+        if (docsCopy && docsCopy.length > 0) {
+          buffer = docsCopy;
+          await store.put(blobKey, buffer, "application/pdf");
+        } else {
+          const gen = await generateLeaveCancellationOrderPdf(id, {
+            existingOrderNo: orderNo || null,
+            existingOrderDate: orderDate || null,
+          });
+          buffer = gen.buffer;
+          orderNo = gen.orderNo;
+          orderDate = gen.orderDate;
+          await store.put(blobKey, buffer, "application/pdf");
+          await db
+            .update(leaveRequests)
+            .set({
+              cancellationOrderNo: orderNo,
+              cancellationOrderDate: orderDate,
+              cancellationOrderPdfUrl: `/api/hr/leaves/${id}/cancellation-order`,
+            })
+            .where(eq(leaveRequests.id, id));
+          await linkCancellationOrderToEmployeeDocuments(lr.employeeId, id, orderNo, buffer).catch((e) =>
+            console.error("Link cancellation order to employee documents failed:", e),
+          );
+        }
+      }
+      if (!orderNo) orderNo = String(lr.fileNo ?? id);
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader(
+        "Content-Disposition",
+        `inline; filename="Cancellation_Order_${orderNo.replace(/\//g, "_")}.pdf"`,
+      );
+      res.send(buffer);
+    } catch (e) {
+      console.error(e);
+      const msg =
+        e instanceof Error && e.message.trim() ? e.message.trim() : "Failed to generate cancellation order";
+      const known =
+        /not found|only for Cancelled|Service Book|required/i.test(msg) && !/internal|ECONN|timeout/i.test(msg);
+      sendApiError(res, known ? 400 : 500, known ? "LEAVE_CANCELLATION_ORDER_FAILED" : "INTERNAL_ERROR", msg);
     }
   });
 
