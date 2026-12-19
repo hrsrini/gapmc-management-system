@@ -20,8 +20,7 @@ import { formatYmdToDisplay } from "@/lib/dateFormat";
 import type { Receipt, Trader } from "@shared/schema";
 import {
   type ApiYardRef,
-  filterApiYardsForLegacyRentReports,
-  legacyRentRowMatchesApiYard,
+  legacyRowMatchesSelectedApiYard,
 } from "@/lib/legacyYardMatch";
 import {
   ReportDataTable,
@@ -32,6 +31,76 @@ import { formatInr } from "@/lib/formatInr";
 import { sliceClientReport } from "@/lib/clientReportSlice";
 
 type ReportType = "trader" | "head" | "yard" | "daily" | "payment";
+
+type LedgerPosting = { head: string; total: number };
+type LedgerReceipt = Receipt & {
+  iomsYardId?: string;
+  ledgerPostings?: LedgerPosting[];
+};
+
+function normLocationName(n: string): string {
+  return String(n).trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function locationTypeSuffix(type: string | null | undefined): string {
+  const t = String(type ?? "").trim();
+  if (t === "HO") return "HO";
+  if (t === "CheckPost") return "Check-post";
+  if (t === "Yard") return "Yard";
+  return t;
+}
+
+function receiptMatchesLocation(
+  receipt: LedgerReceipt,
+  selectedLocationId: string,
+  yards: ApiYardRef[],
+): boolean {
+  if (selectedLocationId === "all") return true;
+  if (receipt.iomsYardId && receipt.iomsYardId === selectedLocationId) return true;
+  if (legacyRowMatchesSelectedApiYard(receipt.yardId, receipt.yardName, selectedLocationId, yards)) {
+    return true;
+  }
+  const loc = yards.find((y) => y.id === selectedLocationId);
+  if (loc?.name && receipt.yardName) {
+    return normLocationName(receipt.yardName) === normLocationName(loc.name);
+  }
+  return false;
+}
+
+/** Split a consolidated receipt into one ledger row per selected Tally head. */
+function sourceReceiptId(id: string): string {
+  const idx = id.lastIndexOf(":");
+  return idx === -1 ? id : id.slice(0, idx);
+}
+
+function expandLedgerReceipts(receipts: LedgerReceipt[]): LedgerReceipt[] {
+  const out: LedgerReceipt[] = [];
+  for (const receipt of receipts) {
+    const rawPostings = receipt.ledgerPostings?.filter((p) => p.head && Number.isFinite(p.total)) ?? [];
+    const merged = new Map<string, LedgerPosting>();
+    for (const posting of rawPostings) {
+      const key = posting.head.trim().toLowerCase();
+      const current = merged.get(key);
+      if (!current) merged.set(key, { head: posting.head, total: posting.total });
+      else current.total = Math.round((current.total + posting.total) * 100) / 100;
+    }
+    const postings = [...merged.values()];
+    if (!postings.length) {
+      out.push(receipt);
+      continue;
+    }
+    postings.forEach((posting, index) => {
+      out.push({
+        ...receipt,
+        id: `${receipt.id}:${index}`,
+        head: posting.head,
+        total: posting.total,
+        amount: posting.total,
+      });
+    });
+  }
+  return out;
+}
 
 const reportTypes = [
   { value: "trader", label: "Trader-wise Ledger" },
@@ -69,7 +138,7 @@ export default function LedgerReports() {
   const { toast } = useToast();
   const [reportType, setReportType] = useState<ReportType>("trader");
   const [selectedTrader, setSelectedTrader] = useState<string>("all");
-  const [selectedYard, setSelectedYard] = useState<string>("all");
+  const [selectedLocation, setSelectedLocation] = useState<string>("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [tableParams, setTableParams] = useState<ReportPagedParams>({
@@ -96,9 +165,9 @@ export default function LedgerReports() {
 
   useEffect(() => {
     setTableParams((p) => ({ ...p, page: 1 }));
-  }, [dateFrom, dateTo, selectedTrader, selectedYard]);
+  }, [dateFrom, dateTo, selectedTrader, selectedLocation]);
 
-  const { data: receipts, isLoading: receiptsLoading } = useQuery<Receipt[]>({
+  const { data: receipts, isLoading: receiptsLoading } = useQuery<LedgerReceipt[]>({
     queryKey: ["/api/receipts"],
   });
 
@@ -110,29 +179,40 @@ export default function LedgerReports() {
     queryKey: ["/api/yards/for-reports"],
   });
 
-  const yardRows = useMemo(() => filterApiYardsForLegacyRentReports(yards), [yards]);
+  const locationRows = useMemo(
+    () => [...yards].sort((a, b) => a.name.localeCompare(b.name)),
+    [yards],
+  );
 
   const isLoading = receiptsLoading || tradersLoading || yardsLoading;
 
   const receiptsInDateRange = useMemo(() => {
-    return (receipts ?? []).filter((r) => receiptInDateRange(r, dateFrom, dateTo));
-  }, [receipts, dateFrom, dateTo]);
+    return (receipts ?? []).filter(
+      (r) =>
+        r.status !== "Voided" &&
+        receiptInDateRange(r, dateFrom, dateTo) &&
+        receiptMatchesLocation(r, selectedLocation, yards),
+    );
+  }, [receipts, dateFrom, dateTo, selectedLocation, yards]);
+
+  const ledgerReceipts = useMemo(() => expandLedgerReceipts(receiptsInDateRange), [receiptsInDateRange]);
 
   const traderLedger = useMemo(() => {
-    return receiptsInDateRange
+    return ledgerReceipts
       .filter((r) => selectedTrader === "all" || r.traderId === selectedTrader)
       .map((r) => ({
         ...r,
         traderDetails: (traders ?? []).find((t) => t.id === r.traderId),
       }));
-  }, [receiptsInDateRange, selectedTrader, traders]);
+  }, [ledgerReceipts, selectedTrader, traders]);
 
   const headWiseSummary = useMemo(() => {
-    return receiptsInDateRange.reduce(
+    return ledgerReceipts.reduce(
       (acc, r) => {
-        const key = `${r.type}-${r.head}`;
+        const tallyHead = String(r.head ?? "").trim() || "—";
+        const key = tallyHead.toLowerCase();
         if (!acc[key]) {
-          acc[key] = { type: r.type, head: r.head, count: 0, total: 0 };
+          acc[key] = { type: tallyHead, head: tallyHead, count: 0, total: 0 };
         }
         acc[key].count++;
         acc[key].total += r.total;
@@ -140,13 +220,11 @@ export default function LedgerReports() {
       },
       {} as Record<string, { type: string; head: string; count: number; total: number }>,
     );
-  }, [receiptsInDateRange]);
+  }, [ledgerReceipts]);
 
   const yardWiseSummary = useMemo(() => {
-    const rows = yardRows.map((apiYard) => {
-      const yardReceipts = receiptsInDateRange.filter((r) =>
-        legacyRentRowMatchesApiYard(r.yardId, r.yardName, apiYard),
-      );
+    const rows = locationRows.map((apiYard) => {
+      const yardReceipts = receiptsInDateRange.filter((r) => receiptMatchesLocation(r, apiYard.id, yards));
       return {
         yardId: apiYard.id,
         yard: apiYard.name,
@@ -157,21 +235,27 @@ export default function LedgerReports() {
       };
     });
     const withData = rows.filter((y) => y.count > 0);
-    if (selectedYard === "all") return withData;
-    return withData.filter((r) => r.yardId === selectedYard);
-  }, [receiptsInDateRange, yardRows, selectedYard]);
+    if (selectedLocation === "all") return withData;
+    return withData.filter((r) => r.yardId === selectedLocation);
+  }, [receiptsInDateRange, locationRows, selectedLocation, yards]);
 
   const dailyCollection = useMemo(() => {
-    const map = new Map<string, { date: string; count: number; total: number }>();
-    for (const r of receiptsInDateRange) {
+    const map = new Map<string, { date: string; count: number; total: number; receiptIds: Set<string> }>();
+    for (const r of ledgerReceipts) {
       const d = r.receiptDate.slice(0, 10);
-      const cur = map.get(d) ?? { date: d, count: 0, total: 0 };
-      cur.count += 1;
+      const cur = map.get(d) ?? { date: d, count: 0, total: 0, receiptIds: new Set<string>() };
       cur.total += r.total;
+      const receiptId = sourceReceiptId(r.id);
+      if (!cur.receiptIds.has(receiptId)) {
+        cur.receiptIds.add(receiptId);
+        cur.count += 1;
+      }
       map.set(d, cur);
     }
-    return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
-  }, [receiptsInDateRange]);
+    return Array.from(map.values())
+      .map(({ receiptIds: _receiptIds, ...row }) => row)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }, [ledgerReceipts]);
 
   const paymentModeSummary = useMemo(() => {
     return receiptsInDateRange.reduce(
@@ -195,7 +279,7 @@ export default function LedgerReports() {
           receiptNo: item.receiptNo,
           receiptDate: item.receiptDate.slice(0, 10),
           traderName: item.traderName,
-          type: item.type,
+          type: item.head,
           head: item.head,
           total: item.total,
           _amount: `${formatInr(item.total)}`,
@@ -273,15 +357,15 @@ export default function LedgerReports() {
           { key: "receiptNo", header: "Receipt No" },
           { key: "receiptDate", header: "Date" },
           { key: "traderName", header: "Trader" },
-          { key: "type", header: "Type" },
-          { key: "head", header: "Head" },
+          { key: "type", header: "Receipt Type" },
+          { key: "head", header: "Tally Head" },
           { key: "_amount", header: "Amount", sortField: "total" },
           { key: "paymentMode", header: "Mode" },
         ];
       case "head":
         return [
           { key: "type", header: "Receipt Type" },
-          { key: "head", header: "Head" },
+          { key: "head", header: "Tally Head" },
           { key: "count", header: "Count" },
           { key: "_amount", header: "Total Amount", sortField: "total" },
         ];
@@ -328,12 +412,17 @@ export default function LedgerReports() {
     [traderLedger],
   );
 
+  const traderReceiptCount = useMemo(
+    () => new Set(traderLedger.map((r) => sourceReceiptId(r.id))).size,
+    [traderLedger],
+  );
+
   const searchPlaceholder = useMemo(() => {
     switch (reportType) {
       case "trader":
-        return "Search by receipt no., trader, type, head, mode…";
+        return "Search by receipt no., trader, type, Tally head, mode…";
       case "head":
-        return "Search by receipt type, head…";
+        return "Search by receipt type, Tally head…";
       case "yard":
         return "Search by yard, code…";
       case "daily":
@@ -350,12 +439,12 @@ export default function LedgerReports() {
     if (reportType === "trader") {
       downloadCsv(
         `ledger-trader${suffix}`,
-        ["Receipt No", "Date (DD-MM-YYYY)", "Trader", "Type", "Head", "Amount", "Mode"],
+        ["Receipt No", "Date (DD-MM-YYYY)", "Trader", "Receipt Type", "Tally Head", "Amount", "Mode"],
         traderLedger.map((item) => [
           item.receiptNo,
           formatYmdToDisplay(item.receiptDate),
           item.traderName,
-          item.type,
+          item.head,
           item.head,
           item.total,
           item.paymentMode,
@@ -364,7 +453,7 @@ export default function LedgerReports() {
     } else if (reportType === "head") {
       downloadCsv(
         `ledger-head${suffix}`,
-        ["Receipt type", "Head", "Count", "Total"],
+        ["Receipt type", "Tally Head", "Count", "Total"],
         Object.values(headWiseSummary).map((item) => [item.type, item.head, item.count, item.total]),
       );
     } else if (reportType === "yard") {
@@ -455,25 +544,26 @@ export default function LedgerReports() {
                   </Select>
                 </div>
               )}
-              {reportType === "yard" && (
-                <div className="space-y-2">
-                  <Label>Yard</Label>
-                  <Select value={selectedYard} onValueChange={setSelectedYard}>
-                    <SelectTrigger data-testid="select-yard">
-                      <SelectValue placeholder="All Yards" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Yards</SelectItem>
-                      {yardRows.map((yard) => (
+              <div className="space-y-2">
+                <Label>Location</Label>
+                <Select value={selectedLocation} onValueChange={setSelectedLocation}>
+                  <SelectTrigger data-testid="select-location">
+                    <SelectValue placeholder="Location" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-72">
+                    <SelectItem value="all">All locations</SelectItem>
+                    {locationRows.map((yard) => {
+                      const suffix = locationTypeSuffix(yard.type);
+                      return (
                         <SelectItem key={yard.id} value={yard.id}>
-                          {yard.name}
+                          {suffix ? `${yard.name} (${suffix})` : yard.name}
                           {yard.isActive === false ? " (inactive)" : ""}
                         </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="space-y-2">
                 <Label>From Date</Label>
                 <Input
@@ -516,15 +606,15 @@ export default function LedgerReports() {
               </CardTitle>
               <CardDescription>
                 {reportType === "trader" && "Receipt history by trader"}
-                {reportType === "head" && "Collection summary by receipt head"}
-                {reportType === "yard" && "Collection summary by yard"}
+                {reportType === "head" && "Collection summary by Tally head"}
+                {reportType === "yard" && "Collection summary by location"}
                 {reportType === "daily" && "Receipt totals grouped by receipt date (uses From/To filters)"}
                 {reportType === "payment" && "Collection summary by payment mode"}
               </CardDescription>
               {reportType === "trader" ? (
                 <p className="text-sm font-medium pt-1">
-                  Grand total: {formatInr(traderGrandTotal)} ({traderLedger.length} receipt
-                  {traderLedger.length === 1 ? "" : "s"})
+                  Grand total: {formatInr(traderGrandTotal)} ({traderReceiptCount} receipt
+                  {traderReceiptCount === 1 ? "" : "s"})
                 </p>
               ) : null}
             </CardHeader>

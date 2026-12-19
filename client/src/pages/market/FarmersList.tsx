@@ -66,9 +66,22 @@ export default function FarmersList() {
   const { data: yards = [] } = useQuery<Array<{ id: string; name: string; code: string }>>({
     queryKey: ["/api/yards"],
   });
-  const { getYardName } = useYardLabels();
+  const { getYardName, yards: allYards } = useYardLabels();
   const yardIds = useMemo(() => new Set(yards.map((y) => y.id)), [yards]);
   const editingFarmer = useMemo(() => list?.find((f) => f.id === editId), [list, editId]);
+  const yardOptions = useMemo(() => {
+    const byId = new Map<string, { id: string; name: string; code: string }>();
+    for (const y of yards) byId.set(y.id, y);
+    if (editOpen && form.yardId && !byId.has(form.yardId)) {
+      const labelled = allYards.find((y) => y.id === form.yardId);
+      byId.set(form.yardId, {
+        id: form.yardId,
+        name: labelled?.name || getYardName(form.yardId, form.yardId),
+        code: labelled?.code || "",
+      });
+    }
+    return Array.from(byId.values());
+  }, [yards, allYards, editOpen, form.yardId, getYardName]);
 
   const formError = useMemo(() => {
     if (!form.name.trim()) return "Farmer Name is required.";
@@ -84,9 +97,11 @@ export default function FarmersList() {
     if (!form.district.trim()) return "District is required.";
     if (!form.state.trim()) return "State is required.";
     if (!form.yardId.trim()) return "Yard is required.";
-    if (!yardIds.has(form.yardId.trim())) return "Yard is invalid or out of scope.";
+    const yardAllowed =
+      yardIds.has(form.yardId.trim()) || (editOpen && editingFarmer?.yardId === form.yardId.trim());
+    if (!yardAllowed) return "Yard is invalid or out of scope.";
     return null;
-  }, [form, yardIds]);
+  }, [form, yardIds, editOpen, editingFarmer]);
 
   const buildBody = () => {
     const mobileNorm = parseIndianMobile10Digits(form.mobile);
@@ -253,9 +268,9 @@ export default function FarmersList() {
               <SelectValue placeholder="Select yard" />
             </SelectTrigger>
             <SelectContent>
-              {yards.map((y) => (
+              {yardOptions.map((y) => (
                 <SelectItem key={y.id} value={y.id}>
-                  {`${y.name} (${y.code})`.slice(0, 64)}
+                  {`${y.name}${y.code ? ` (${y.code})` : ""}`.slice(0, 64)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -322,7 +337,7 @@ export default function FarmersList() {
               Farmer Master (M-04)
             </CardTitle>
             <p className="text-sm text-muted-foreground">
-              Farmer Name, Mobile, Krishi Card, Farmer ID, Address, Village/Town, Taluka, District, State.
+              Shared across all yards, checkposts, and head office. Register a farmer once; the same record is available everywhere.
             </p>
           </div>
           {canCreate && (

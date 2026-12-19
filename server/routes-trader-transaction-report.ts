@@ -81,7 +81,7 @@ async function findOrCreateFarmer(params: {
   const [existing] = await db
     .select({ id: farmers.id })
     .from(farmers)
-    .where(and(eq(farmers.yardId, params.yardId), sql`lower(trim(${farmers.name})) = ${name.toLowerCase()}`))
+    .where(sql`lower(trim(${farmers.name})) = ${name.toLowerCase()}`)
     .limit(1);
   if (existing) return existing.id;
   const id = nanoid();

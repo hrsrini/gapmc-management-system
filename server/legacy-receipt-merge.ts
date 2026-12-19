@@ -4,15 +4,23 @@
 import type { InferSelectModel } from "drizzle-orm";
 import { desc, eq, inArray } from "drizzle-orm";
 import { db } from "./db";
-import { iomsReceipts, manualReceiptTypes, yards } from "@shared/db-schema";
+import { iomsReceipts, manualReceiptTypes, tallyLedgers, yards } from "@shared/db-schema";
 import type { Receipt } from "@shared/schema";
-import { isM05ConsolidatedReceipt } from "@shared/manual-consolidated-receipt";
+import { isM05ConsolidatedReceipt, parseM05ConsolidatedBreakdown } from "@shared/manual-consolidated-receipt";
 import { receiptRevenueHeadDisplayLabel } from "@shared/receipt-revenue-head-options";
 import { attachCreatedByDisplayNames, type WithCreatedByDisplayName } from "./ioms-receipt-created-by-display";
 import { attachPayerDisplayNames, type WithPayerDisplayName } from "./ioms-receipt-payer-display";
 
 type IomsReceiptRow = InferSelectModel<typeof iomsReceipts>;
 type IomsReceiptEnriched = IomsReceiptRow & WithPayerDisplayName & WithCreatedByDisplayName;
+
+/** One accounting posting. Consolidated receipts contribute one row per selected Tally head. */
+export type ReceiptLedgerPosting = { head: string; total: number };
+
+export type LegacyReceiptRow = Receipt & {
+  iomsYardId?: string;
+  ledgerPostings?: ReceiptLedgerPosting[];
+};
 
 /** Map IOMS yard `code` (uppercase) to legacy `gapmc.receipts.yard_id` integer where codes align. */
 const YARD_CODE_TO_LEGACY_INT: Record<string, number> = {
@@ -47,6 +55,27 @@ function revenueHeadToLegacyType(head: string): Receipt["type"] {
   return "Other";
 }
 
+function roundInr(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function consolidatedLedgerPostings(
+  r: IomsReceiptRow,
+  manualLedgerByTypeId: Map<string, string>,
+): ReceiptLedgerPosting[] | undefined {
+  if (!isM05ConsolidatedReceipt(r)) return undefined;
+  const breakdown = parseM05ConsolidatedBreakdown(r.m03BreakdownJson);
+  if (!breakdown?.lines.length) return undefined;
+  return breakdown.lines.map((line) => {
+    const mapped = manualLedgerByTypeId.get(line.manualReceiptTypeId)?.trim();
+    const head = receiptRevenueHeadDisplayLabel(mapped || line.ledgerName);
+    return {
+      head,
+      total: roundInr(Number(line.amount) + Number(line.cgst) + Number(line.sgst)),
+    };
+  });
+}
+
 function resolveTallyHeadLabel(
   r: IomsReceiptRow,
   manualLedgerByTypeId: Map<string, string>,
@@ -62,7 +91,7 @@ function resolveTallyHeadLabel(
 }
 
 function iomsStatusToLegacy(status: string): Receipt["status"] {
-  if (status === "Reversed" || status === "Failed") return "Voided";
+  if (status === "Reversed" || status === "Failed" || status === "Cancelled") return "Voided";
   return "Active";
 }
 
@@ -79,7 +108,7 @@ function mapEnrichedIomsRow(
   r: IomsReceiptEnriched,
   yardById: Map<string, { code: string | null; name: string | null }>,
   manualLedgerByTypeId: Map<string, string>,
-): Receipt {
+): LegacyReceiptRow {
   const y = yardById.get(r.yardId);
   const code = String(y?.code ?? "")
     .trim()
@@ -97,6 +126,7 @@ function mapEnrichedIomsRow(
   const tds = Number(r.tdsAmount ?? 0);
 
   const tallyHeadLabel = resolveTallyHeadLabel(r, manualLedgerByTypeId);
+  const ledgerPostings = consolidatedLedgerPostings(r, manualLedgerByTypeId);
 
   return {
     id: r.id,
@@ -123,30 +153,42 @@ function mapEnrichedIomsRow(
     issuedBy: r.createdByDisplayName,
     status: iomsStatusToLegacy(r.status),
     createdAt: r.createdAt,
-  } as Receipt;
+    ...(ledgerPostings?.length ? { ledgerPostings } : {}),
+  } as LegacyReceiptRow;
 }
 
 async function loadManualReceiptLedgerNames(rows: IomsReceiptRow[]): Promise<Map<string, string>> {
-  const typeIds = [
-    ...new Set(
-      rows
-        .filter((r) => String(r.sourceModule ?? "").trim() === "M-05-MANUAL" && r.manualReceiptTypeId)
-        .map((r) => String(r.manualReceiptTypeId)),
-    ),
-  ];
+  const typeIds = new Set<string>();
+  for (const r of rows) {
+    if (String(r.sourceModule ?? "").trim() === "M-05-MANUAL" && r.manualReceiptTypeId) {
+      typeIds.add(String(r.manualReceiptTypeId));
+    }
+    const breakdown = parseM05ConsolidatedBreakdown(r.m03BreakdownJson);
+    for (const line of breakdown?.lines ?? []) {
+      if (line.manualReceiptTypeId) typeIds.add(line.manualReceiptTypeId);
+    }
+  }
   const map = new Map<string, string>();
-  if (typeIds.length === 0) return map;
+  if (typeIds.size === 0) return map;
   const types = await db
-    .select({ id: manualReceiptTypes.id, ledgerName: manualReceiptTypes.ledgerName })
+    .select({
+      id: manualReceiptTypes.id,
+      ledgerName: manualReceiptTypes.ledgerName,
+      tallyLedgerName: tallyLedgers.ledgerName,
+    })
     .from(manualReceiptTypes)
-    .where(inArray(manualReceiptTypes.id, typeIds));
+    .leftJoin(tallyLedgers, eq(manualReceiptTypes.tallyLedgerId, tallyLedgers.id))
+    .where(inArray(manualReceiptTypes.id, [...typeIds]));
   for (const t of types) {
-    if (t.ledgerName?.trim()) map.set(t.id, t.ledgerName.trim());
+    const name = t.tallyLedgerName?.trim() || t.ledgerName?.trim();
+    if (name) map.set(t.id, name);
   }
   return map;
 }
 
-export async function fetchIomsReceiptsMappedToLegacy(scopedLocationIds: string[] | undefined): Promise<Receipt[]> {
+export async function fetchIomsReceiptsMappedToLegacy(
+  scopedLocationIds: string[] | undefined,
+): Promise<LegacyReceiptRow[]> {
   const scoped = scopedLocationIds ?? [];
   const rows =
     scoped.length > 0
@@ -170,7 +212,7 @@ export async function fetchIomsReceiptsMappedToLegacy(scopedLocationIds: string[
   );
 }
 
-export async function fetchSingleIomsReceiptAsLegacy(id: string): Promise<Receipt | null> {
+export async function fetchSingleIomsReceiptAsLegacy(id: string): Promise<LegacyReceiptRow | null> {
   const [row] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, id)).limit(1);
   if (!row) return null;
   const yardList = await db.select({ id: yards.id, code: yards.code, name: yards.name }).from(yards);

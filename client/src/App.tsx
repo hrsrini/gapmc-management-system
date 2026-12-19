@@ -34,6 +34,10 @@ import IomsReceiptReconciliation from "@/pages/receipts/IomsReceiptReconciliatio
 import ReceiptCashInHand from "@/pages/receipts/ReceiptCashInHand";
 import ReceiptDepositEntry from "@/pages/receipts/ReceiptDepositEntry";
 import ReceiptDepositRegister from "@/pages/receipts/ReceiptDepositRegister";
+import ReceiptCancellationHome from "@/pages/receipts/ReceiptCancellationHome";
+import ReceiptCancellationRequest from "@/pages/receipts/ReceiptCancellationRequest";
+import ReceiptCancellationReview from "@/pages/receipts/ReceiptCancellationReview";
+import CancellationRegister from "@/pages/receipts/CancellationRegister";
 import AdminBankAccounts from "@/pages/receipts/AdminBankAccounts";
 import IomsManualReceiptForm from "@/pages/receipts/IomsManualReceiptForm";
 import IomsConsolidatedManualReceiptForm from "@/pages/receipts/IomsConsolidatedManualReceiptForm";
@@ -509,6 +513,34 @@ function Router() {
         <ProtectedRoute>
           <RequirePermission module="M-05" action="Read">
             <ReceiptDepositRegister />
+          </RequirePermission>
+        </ProtectedRoute>
+      </Route>
+      <Route path="/receipts/ioms/cancellation/new">
+        <ProtectedRoute>
+          <RequirePermission module="M-05" action="Read">
+            <ReceiptCancellationRequest />
+          </RequirePermission>
+        </ProtectedRoute>
+      </Route>
+      <Route path="/receipts/ioms/cancellation/:id">
+        <ProtectedRoute>
+          <RequirePermission module="M-05" action="Read">
+            <ReceiptCancellationReview />
+          </RequirePermission>
+        </ProtectedRoute>
+      </Route>
+      <Route path="/receipts/ioms/cancellation">
+        <ProtectedRoute>
+          <RequirePermission module="M-05" action="Read">
+            <ReceiptCancellationHome />
+          </RequirePermission>
+        </ProtectedRoute>
+      </Route>
+      <Route path="/receipts/ioms/cancellation-register">
+        <ProtectedRoute>
+          <RequirePermission module="M-05" action="Read">
+            <CancellationRegister />
           </RequirePermission>
         </ProtectedRoute>
       </Route>

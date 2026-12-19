@@ -7,6 +7,7 @@ import { db } from "./db";
 import { registerAdminRoutes } from "./routes-admin";
 import { registerReceiptsIomsRoutes } from "./routes-receipts-ioms";
 import { registerReceiptDepositRoutes } from "./routes-receipt-deposits";
+import { registerReceiptCancellationRoutes } from "./routes-receipt-cancellation";
 import { registerManualReceiptRoutes } from "./routes-manual-receipts";
 import { registerHrRoutes } from "./routes-hr";
 import { registerTradersAssetsRoutes } from "./routes-traders-assets";
@@ -469,6 +470,7 @@ export async function registerRoutes(
   // IOMS M-05: Receipts Online — central receipt engine
   registerReceiptsIomsRoutes(app);
   registerReceiptDepositRoutes(app);
+  registerReceiptCancellationRoutes(app);
   registerManualReceiptRoutes(app);
 
   // IOMS M-01: HRMS

@@ -483,6 +483,13 @@ export const iomsReceipts = gapmc.table("ioms_receipts", {
   depositDeferredUntil: text("deposit_deferred_until"),
   createdBy: text("created_by").notNull(),
   createdAt: text("created_at").notNull(),
+  /** IRCAR: CancellationInProgress | Cancelled. Null when no cancellation is open or approved. */
+  cancellationStatus: text("cancellation_status"),
+  cancellationRef: text("cancellation_ref"),
+  cancellationRequestId: text("cancellation_request_id"),
+  reversalRef: text("reversal_ref"),
+  cancelledAt: text("cancelled_at"),
+  cancelledApprovedByName: text("cancelled_approved_by_name"),
 });
 
 /** GAPLMB bank accounts for receipt deposits (FR-RCP-010). */
@@ -2894,3 +2901,93 @@ export const premisesSdLedgerEntries = gapmc.table("premises_sd_ledger_entries",
   debitAmount: doublePrecision("debit_amount").notNull().default(0),
   createdAt: text("created_at"),
 });
+
+/** IRCAR request / cancellation / reversal number sequence per financial year and series. */
+export const receiptCancellationSequence = gapmc.table(
+  "receipt_cancellation_sequence",
+  {
+    series: text("series").notNull(),
+    financialYear: text("financial_year").notNull(),
+    lastSeq: integer("last_seq").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.series, t.financialYear] })],
+);
+
+export const receiptCancellationRequests = gapmc.table("receipt_cancellation_request", {
+  id: text("id").primaryKey(),
+  requestNo: text("request_no").unique(),
+  receiptId: text("receipt_id").notNull(),
+  receiptNo: text("receipt_no").notNull(),
+  generatedByUserId: text("generated_by_user_id"),
+  generatedByEmployeeId: text("generated_by_employee_id"),
+  office: text("office"),
+  locationId: text("location_id"),
+  caseType: text("case_type"),
+  reasonCategory: text("reason_category"),
+  reason: text("reason"),
+  employeeExplanation: text("employee_explanation"),
+  emailDate: text("email_date"),
+  applicationDate: text("application_date"),
+  declarationNoMoney: boolean("declaration_no_money").default(false),
+  declarationNotDeposited: boolean("declaration_not_deposited").default(false),
+  declarationCheque: boolean("declaration_cheque").default(false),
+  declarationOnline: boolean("declaration_online").default(false),
+  status: text("status").notNull(),
+  initiatedBy: text("initiated_by"),
+  initiatedAt: text("initiated_at"),
+  verifiedBy: text("verified_by"),
+  verifiedAt: text("verified_at"),
+  verifierRemark: text("verifier_remark"),
+  verifierChecklistJson: text("verifier_checklist_json"),
+  decidedBy: text("decided_by"),
+  decidedAt: text("decided_at"),
+  decisionReason: text("decision_reason"),
+  cancellationRef: text("cancellation_ref"),
+  reversalRef: text("reversal_ref"),
+  cancelledAt: text("cancelled_at"),
+  createdBy: text("created_by").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const receiptCancellationDocuments = gapmc.table("receipt_cancellation_document", {
+  id: text("id").primaryKey(),
+  requestId: text("request_id").notNull(),
+  documentType: text("document_type").notNull(),
+  fileName: text("file_name").notNull(),
+  filePath: text("file_path").notNull(),
+  fileHash: text("file_hash").notNull(),
+  fileSize: integer("file_size").notNull(),
+  contentType: text("content_type"),
+  uploadedBy: text("uploaded_by").notNull(),
+  uploadedAt: text("uploaded_at").notNull(),
+});
+
+/** Insert-only IRCAR audit trail. */
+export const receiptCancellationLog = gapmc.table("receipt_cancellation_log", {
+  id: text("id").primaryKey(),
+  requestId: text("request_id"),
+  receiptId: text("receipt_id"),
+  requestNo: text("request_no"),
+  action: text("action").notNull(),
+  oldStatus: text("old_status"),
+  newStatus: text("new_status"),
+  userId: text("user_id"),
+  loginId: text("login_id"),
+  designation: text("designation"),
+  remark: text("remark"),
+  ip: text("ip"),
+  createdAt: text("created_at").notNull(),
+});
+
+export const accountingReversals = gapmc.table("accounting_reversal", {
+  id: text("id").primaryKey(),
+  reversalRef: text("reversal_ref").notNull().unique(),
+  originalEntryId: text("original_entry_id").notNull(),
+  requestId: text("request_id").notNull(),
+  receiptId: text("receipt_id").notNull(),
+  amount: doublePrecision("amount").notNull(),
+  postedAt: text("posted_at").notNull(),
+  postedBy: text("posted_by").notNull(),
+});
+

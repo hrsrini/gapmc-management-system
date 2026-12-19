@@ -724,7 +724,7 @@ export function registerReportsRoutes(app: Express) {
       const rhTallyLedgers = alias(tallyLedgers, "rh_tally_ledgers");
       const manualTallyLedgers = alias(tallyLedgers, "manual_tally_ledgers");
 
-      const receiptConditions = [];
+      const receiptConditions = [sql`${iomsReceipts.status} <> 'Cancelled'`];
       if (scopedIds && scopedIds.length > 0) receiptConditions.push(inArray(iomsReceipts.yardId, scopedIds));
       if (from) receiptConditions.push(gte(iomsReceipts.createdAt, from));
       if (to) receiptConditions.push(lte(iomsReceipts.createdAt, to));

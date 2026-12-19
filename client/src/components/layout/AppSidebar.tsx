@@ -48,6 +48,10 @@ export function AppSidebar() {
   const { data: systemConfig } = useQuery<Record<string, string>>({
     queryKey: ["/api/system/config"],
   });
+  const { data: ircarActor } = useQuery<{ canView: boolean }>({
+    queryKey: ["/api/ioms/receipt-cancellations/me"],
+    enabled: Boolean(user),
+  });
 
   const hiddenHrefs = useMemo(
     () => parseSidebarHiddenHrefsJson(systemConfig?.ui_sidebar_hidden_hrefs_json),
@@ -63,6 +67,13 @@ export function AppSidebar() {
           if (item.href !== SIDEBAR_MENU_VISIBILITY_PAGE_HREF && hiddenHrefs.has(item.href)) {
             return false;
           }
+          if (
+            (item.menuKey === "m05_receipt_cancellation" || item.menuKey === "m05_cancellation_register") &&
+            ircarActor &&
+            !ircarActor.canView
+          ) {
+            return false;
+          }
           // When M-10 menu-link permissions are active, individual Menu Link Access controls visibility.
           if (useMenuLevel && item.menuKey) {
             return canAccessMenu(item.menuKey);
@@ -75,7 +86,7 @@ export function AppSidebar() {
         }),
       }))
       .filter((g) => g.items.length > 0);
-  }, [isAdmin, can, canAccessMenu, hiddenHrefs, user?.menuPermissionsActive]);
+  }, [isAdmin, can, canAccessMenu, hiddenHrefs, user?.menuPermissionsActive, ircarActor]);
 
   const visibleMenuHrefs = useMemo(() => visibleGroups.flatMap((g) => g.items.map((i) => i.href)), [visibleGroups]);
   const activeMenuHref = useMemo(() => pickActiveMenuHref(location, visibleMenuHrefs), [location, visibleMenuHrefs]);

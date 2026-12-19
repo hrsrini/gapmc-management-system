@@ -20,6 +20,8 @@ import {
   rentReceiptTitleForYard,
 } from "./receipt-pdf-shared";
 import { loadMarketFeeReceiptPdfDetail } from "./market-fee-receipt-pdf-detail";
+import { resolveReceiptGeneratedAt } from "./receipt-generated-at";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
 import type { MarketFeeReceiptPdfDetail } from "@shared/market-fee-receipt-pdf";
 
 type ReceiptRow = InferSelectModel<typeof iomsReceipts>;
@@ -64,6 +66,10 @@ export type ReceiptPdfLayoutContext = {
   /** Always null — Allotment Ref. No. removed from receipt face. */
   allotmentReferenceLine: string | null;
   generatedByUsername: string;
+  /** Original receipt generation instant from the database, never the print clock. */
+  generatedAt: string;
+  /** `Receipt Generated On` value, IST `DD-MM-YYYY, HH:MM:SS`. */
+  generatedOnLabel: string;
   /** Present when revenueHead is MarketFee and source detail was resolved. */
   marketFeeDetail: MarketFeeReceiptPdfDetail | null;
   /** Optional note under particulars (overrides default cheque note when set). */
@@ -528,6 +534,9 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
   const payerLineCaption = isMfr ? "Refunded To" : "Received with thanks From";
   const receivedFromLine = `${payerLineCaption} : ${payerDisplayName}`;
 
+  const generatedAt = await resolveReceiptGeneratedAt(receipt);
+  const generatedOnLabel = formatReceiptGeneratedOnIst(generatedAt);
+
   let generatedByUsername = String(receipt.createdBy ?? "").trim() || "—";
   if (receipt.createdBy) {
     const [u] = await db
@@ -612,6 +621,8 @@ export async function loadReceiptPdfLayoutContext(receipt: ReceiptRow): Promise<
         ? (await resolveManualLedgerLabel(receipt)) ?? String(receipt.revenueHead ?? "")
         : String(receipt.revenueHead ?? ""),
     generatedByUsername,
+    generatedAt,
+    generatedOnLabel,
     paymentNoteOverride,
     marketFeeDetail,
   };

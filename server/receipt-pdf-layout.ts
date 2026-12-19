@@ -2,7 +2,6 @@ import type PDFDocument from "pdfkit";
 import { pdfSafeText } from "./pdf-safe-text";
 import {
   formatReceiptAmountCell,
-  formatReceiptGeneratedOnTimestamp,
   formatReceiptTotalLine,
 } from "./receipt-pdf-shared";
 import type { ReceiptPdfLayoutContext, ReceiptPdfParticularRow } from "./receipt-pdf-context";
@@ -518,7 +517,7 @@ export function drawGaplmbReceiptSlip(
 
     doc.font("Helvetica").fontSize(6.5).fillColor("#444");
     doc.text(
-      pdfSafeText(`Receipt Generated On: ${formatReceiptGeneratedOnTimestamp()}`),
+      pdfSafeText(`Receipt Generated On: ${ctx.generatedOnLabel || "—"}`),
       sigX,
       generatedOnY,
       { width: sigW, align: "right", lineBreak: false },
@@ -857,7 +856,7 @@ export function drawGaplmbReceiptPaginatedCopy(
     });
     doc.font("Helvetica").fontSize(6.5).fillColor("#444");
     doc.text(
-      pdfSafeText(`Receipt Generated On: ${formatReceiptGeneratedOnTimestamp()}`),
+      pdfSafeText(`Receipt Generated On: ${ctx.generatedOnLabel || "—"}`),
       sigX,
       generatedOnY,
       { width: sigW, align: "right", lineBreak: false },

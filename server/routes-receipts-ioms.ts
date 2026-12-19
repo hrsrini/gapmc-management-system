@@ -11,6 +11,7 @@ import { buildIomsReceiptPdf } from "./receipt-pdf";
 import { attachCreatedByDisplayNames } from "./ioms-receipt-created-by-display";
 import { attachPayerDisplayNames } from "./ioms-receipt-payer-display";
 import { attachReceiptLicenceNos } from "./ioms-receipt-licence-display";
+import { resolveReceiptGeneratedAt, withReceiptGeneratedAt } from "./receipt-generated-at";
 import {
   recordChequeDishonourLedgerForM03Receipt,
   applyM03ReceiptToRentDepositLedger,
@@ -462,7 +463,7 @@ export function registerReceiptsIomsRoutes(app: Express) {
             createdByName: r.createdByDisplayName,
           })),
         );
-        res.json(withLicence);
+        res.json(await withReceiptGeneratedAt(withLicence));
         return;
       }
       const invRows = await db
@@ -493,7 +494,7 @@ export function registerReceiptsIomsRoutes(app: Express) {
           sourceInvoicePeriodMonth: inv.periodMonth ?? null,
         };
       });
-      res.json(await attachReceiptLicenceNos(withM03));
+      res.json(await withReceiptGeneratedAt(await attachReceiptLicenceNos(withM03)));
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to fetch receipts");
@@ -570,7 +571,7 @@ export function registerReceiptsIomsRoutes(app: Express) {
   // Public verify by receipt number (no auth) — must be before /:id
   app.get("/api/ioms/receipts/verify/:receiptNo", async (req, res) => {
     try {
-      const receiptNo = decodeURIComponent(req.params.receiptNo);
+      const receiptNo = decodeURIComponent(String(req.params.receiptNo));
       const [row] = await db
         .select()
         .from(iomsReceipts)
@@ -587,14 +588,29 @@ export function registerReceiptsIomsRoutes(app: Express) {
           .limit(1);
         if (mrt?.ledgerName?.trim()) revenueHead = mrt.ledgerName.trim();
       }
+      const cancelled = row.status === "Cancelled" || row.cancellationStatus === "Cancelled";
+      if (cancelled) {
+        const { writeCancellationLog } = await import("./receipt-cancellation-service");
+        await writeCancellationLog({
+          receiptId: row.id,
+          requestId: row.cancellationRequestId,
+          action: "CancelledReceiptVerified",
+          remark: row.cancellationRef ?? row.receiptNo,
+          ip: getRequestClientIp(req),
+        }).catch(() => {});
+      }
       res.json({
         receiptNo: row.receiptNo,
         amount: row.amount,
         totalAmount: row.totalAmount,
         revenueHead,
         paymentMode: row.paymentMode,
-        status: row.status,
+        status: cancelled ? "CANCELLED" : row.status,
         createdAt: row.createdAt,
+        generatedAt: await resolveReceiptGeneratedAt(row),
+        cancelled,
+        cancellationDate: cancelled ? String(row.cancelledAt ?? "").slice(0, 10) : null,
+        cancellationRef: cancelled ? row.cancellationRef : null,
       });
     } catch (e) {
       console.error(e);
@@ -606,7 +622,7 @@ export function registerReceiptsIomsRoutes(app: Express) {
   app.get("/api/ioms/receipts/:id/pdf", async (req, res) => {
     try {
       const copy = String(req.query.copy ?? "").trim().toLowerCase(); // duplicate
-      const [row] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, req.params.id));
+      const [row] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, String(req.params.id)));
       if (!row) return sendApiError(res, 404, "RECEIPT_NOT_FOUND", "Receipt not found");
       const scopedIds = req.scopedLocationIds;
       const locIds = [
@@ -655,6 +671,19 @@ export function registerReceiptsIomsRoutes(app: Express) {
       });
       const safeName = row.receiptNo.replace(/[^\w.-]+/g, "_");
       const inline = req.query.inline === "1" || req.query.inline === "true";
+      if (row.status === "Cancelled" || row.cancellationStatus === "Cancelled") {
+        const { writeCancellationLog } = await import("./receipt-cancellation-service");
+        await writeCancellationLog({
+          receiptId: row.id,
+          requestId: row.cancellationRequestId,
+          action: inline ? "CancelledReceiptViewed" : "CancelledReceiptExported",
+          actor: req.user
+            ? { userId: req.user.id, loginId: req.user.email, designation: req.user.name }
+            : null,
+          remark: row.cancellationRef ?? row.receiptNo,
+          ip: getRequestClientIp(req),
+        }).catch(() => {});
+      }
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
@@ -792,7 +821,11 @@ export function registerReceiptsIomsRoutes(app: Express) {
         ...depositCtx,
       };
       const [withLicence] = await attachReceiptLicenceNos([row]);
-      res.json({ ...payload, licenceNo: withLicence.licenceNo });
+      res.json({
+        ...payload,
+        licenceNo: withLicence.licenceNo,
+        generatedAt: await resolveReceiptGeneratedAt(row),
+      });
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to fetch receipt");
@@ -868,6 +901,18 @@ export function registerReceiptsIomsRoutes(app: Express) {
       const id = req.params.id;
       const [existing] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, id));
       if (!existing) return sendApiError(res, 404, "RECEIPT_NOT_FOUND", "Receipt not found");
+      if (
+        existing.status === "Cancelled" ||
+        existing.cancellationStatus === "CancellationInProgress" ||
+        existing.cancellationStatus === "Cancelled"
+      ) {
+        return sendApiError(
+          res,
+          400,
+          "RECEIPT_CANCELLATION_LOCKED",
+          "This receipt is locked or cancelled and cannot be edited or adjusted.",
+        );
+      }
       const scopedIds = req.scopedLocationIds;
       if (scopedIds && scopedIds.length > 0 && !scopedIds.includes(existing.yardId)) {
         return sendApiError(res, 404, "RECEIPT_NOT_FOUND", "Receipt not found");

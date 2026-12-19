@@ -290,6 +290,7 @@ export default function MarketTransactionWizard() {
       id: string;
       name: string;
       yardId?: string | null;
+      farmerCode?: string | null;
       krishiCardNo?: string | null;
       address?: string | null;
       mobile?: string | null;
@@ -320,7 +321,7 @@ export default function MarketTransactionWizard() {
         .map((f) => ({
           value: f.id,
           label: f.name,
-          keywords: `${f.name} ${f.krishiCardNo ?? ""} ${f.mobile ?? ""} ${f.village ?? ""}`,
+          keywords: `${f.name} ${f.farmerCode ?? ""} ${f.krishiCardNo ?? ""} ${f.mobile ?? ""} ${f.village ?? ""}`,
         })),
     [farmers],
   );
@@ -360,13 +361,19 @@ export default function MarketTransactionWizard() {
     const name = farmerName.trim();
     if (!name || name.toUpperCase() === "NA") return;
     if (selectedFarmerId) return;
-    const existing = farmers.find((f) => f.name.trim().toLowerCase() === name.toLowerCase());
+    const mobileNorm = parseIndianMobile10Digits(farmerContact);
+    const krishi = farmerKrishiCard.trim().toLowerCase();
+    const existing =
+      (mobileNorm ? farmers.find((f) => (f.mobile ?? "").trim() === mobileNorm) : undefined) ??
+      (krishi && krishi !== "na"
+        ? farmers.find((f) => (f.krishiCardNo ?? "").trim().toLowerCase() === krishi)
+        : undefined) ??
+      farmers.find((f) => f.name.trim().toLowerCase() === name.toLowerCase());
     if (existing) {
       setSelectedFarmerId(existing.id);
       return;
     }
     if (!entryLocationId.trim()) return;
-    const mobileNorm = parseIndianMobile10Digits(farmerContact);
     const res = await fetch("/api/ioms/farmers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -385,8 +392,16 @@ export default function MarketTransactionWizard() {
       }),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error((err as { error?: string }).error ?? "Could not save farmer to Farmer Master.");
+      const err = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        details?: { existingFarmerId?: string };
+      };
+      if (res.status === 409 && err.details?.existingFarmerId) {
+        setSelectedFarmerId(err.details.existingFarmerId);
+        queryClient.invalidateQueries({ queryKey: ["/api/ioms/farmers"] });
+        return;
+      }
+      throw new Error(err.error ?? "Could not save farmer to Farmer Master.");
     }
     const row = (await res.json()) as { id?: string };
     if (row.id) setSelectedFarmerId(row.id);

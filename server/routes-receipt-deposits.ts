@@ -917,30 +917,19 @@ export function registerReceiptDepositRoutes(app: Express) {
       }
 
       if (dep.status === "ApprovedSettled") {
-        if (!tiers.includes("DA") && !tiers.includes("ADMIN")) {
-          return sendApiError(res, 403, "FORBIDDEN", "DA role required");
-        }
-        const { ledgerMessages, releasedReceiptIds } = await reverseApprovedReceiptDeposit({
-          depositId: id,
-          reversalReason: String(body.reversalReason ?? ""),
-          reversedBy: req.user?.id ?? "system",
-        });
-        const [updated] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, id)).limit(1);
-        writeAuditLog(req, {
-          module: "Receipts",
-          action: "Reverse",
-          recordId: id,
-          beforeValue: dep,
-          afterValue: { ...updated, releasedReceiptIds },
-        }).catch(() => {});
-        return res.json({ ...(await enrichDepositRecord(updated!)), ledgerMessages, releasedReceiptIds });
+        return sendApiError(
+          res,
+          400,
+          "DEPOSIT_REVERSE_SETTLED",
+          "ApprovedSettled deposits cannot be reversed. A settled deposit is final.",
+        );
       }
 
       return sendApiError(
         res,
         400,
         "DEPOSIT_REVERSE_STATUS",
-        `Cannot reverse deposit in status ${dep.status}. Reverse is allowed at DV (pending verification) or after DA approval (ApprovedSettled).`,
+        `Cannot reverse deposit in status ${dep.status}. Reverse is allowed only while the deposit is pending verification.`,
       );
     } catch (e) {
       console.error(e);

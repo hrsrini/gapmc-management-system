@@ -290,7 +290,6 @@ export default function ReceiptDepositRegister() {
     () =>
       list.map((d) => {
         const canReversePending = canVerify && d.status === "DepositedPendingVerification";
-        const canReverseApproved = canApprove && d.status === "ApprovedSettled";
         return {
           id: d.id,
           depositRefNo: d.depositRefNo,
@@ -331,7 +330,7 @@ export default function ReceiptDepositRegister() {
                   </Button>
                 </>
               )}
-              {(canReversePending || canReverseApproved) && (
+              {canReversePending && (
                 <Button size="sm" variant="outline" onClick={() => setReverseId(d.id)}>
                   <Undo2 className="h-3.5 w-3.5 mr-1" />
                   Reverse
@@ -583,9 +582,7 @@ export default function ReceiptDepositRegister() {
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {reverseDeposit?.status === "DepositedPendingVerification"
-                ? "Reverse deposit (DV — before verification)"
-                : "Reverse approved deposit (DA)"}
+              Reverse deposit (before verification)
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-2 text-sm">

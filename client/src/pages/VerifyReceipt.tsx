@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CheckCircle2, XCircle, Printer } from "lucide-react";
 import { formatInr } from "@/lib/formatInr";
-import { formatDisplayDateTime } from "@/lib/dateFormat";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
 
 interface VerifyResult {
   receiptNo: string;
@@ -15,6 +15,10 @@ interface VerifyResult {
   paymentMode: string;
   status: string;
   createdAt: string;
+  generatedAt?: string | null;
+  cancelled?: boolean;
+  cancellationDate?: string | null;
+  cancellationRef?: string | null;
 }
 
 export default function VerifyReceipt() {
@@ -72,8 +76,17 @@ export default function VerifyReceipt() {
       <Card className="w-full max-w-md print:shadow-none print:border">
         <CardHeader className="print:space-y-2">
           <CardTitle className="flex items-center gap-2">
-            <CheckCircle2 className="h-6 w-6 text-green-600" />
-            Receipt verified
+            {data.cancelled || data.status === "CANCELLED" ? (
+              <>
+                <XCircle className="h-6 w-6 text-destructive" />
+                Cancelled – Null and Void
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="h-6 w-6 text-green-600" />
+                Receipt verified
+              </>
+            )}
           </CardTitle>
           <Button
             type="button"
@@ -105,11 +118,23 @@ export default function VerifyReceipt() {
           </div>
           <div className="flex justify-between">
             <span className="text-muted-foreground">Status</span>
-            <span className="font-medium">{data.status}</span>
+            <span className="font-medium">{data.cancelled || data.status === "CANCELLED" ? "Cancelled – Null and Void" : data.status}</span>
           </div>
+          {(data.cancelled || data.status === "CANCELLED") && (
+            <>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Cancellation date</span>
+                <span className="font-medium">{data.cancellationDate || "—"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Cancellation ref</span>
+                <span className="font-medium">{data.cancellationRef || "—"}</span>
+              </div>
+            </>
+          )}
           <div className="flex justify-between text-sm text-muted-foreground">
-            <span>Created</span>
-            <span>{data.createdAt ? formatDisplayDateTime(data.createdAt) : "—"}</span>
+            <span>Receipt Generated On</span>
+            <span>{formatReceiptGeneratedOnIst(data.generatedAt || data.createdAt)}</span>
           </div>
           <div className="flex flex-col items-center gap-2 pt-4 border-t print:break-inside-avoid">
             <span className="text-xs text-muted-foreground print:hidden">Scan to open verification page</span>

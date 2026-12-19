@@ -15,12 +15,12 @@ import { formatCaseEValidityLabel, parseCaseESdConfig } from "@shared/case-e-sec
 import { ArrowLeft, Info, Loader2 } from "lucide-react";
 
 type ConfigMap = Record<string, string>;
-type HistoryRow = {
-  key: string;
-  value: string;
-  updatedAt?: string | null;
-  updatedByName?: string | null;
-  updatedBy?: string | null;
+type HistoryResponse = {
+  rows?: Array<{
+    actorUserId?: string | null;
+    createdAt?: string | null;
+    changes?: Array<{ key: string }>;
+  }>;
 };
 
 const KEYS = [
@@ -39,7 +39,7 @@ export default function AdminCaseESdRefundConfig() {
   const { data: config, isLoading, isError } = useQuery<ConfigMap>({
     queryKey: ["/api/admin/config"],
   });
-  const { data: history = [] } = useQuery<HistoryRow[]>({
+  const { data: history } = useQuery<HistoryResponse>({
     queryKey: ["/api/admin/config/history?limit=50"],
   });
 
@@ -68,16 +68,17 @@ export default function AdminCaseESdRefundConfig() {
   }, [hours, minutes]);
 
   const lastUpdated = useMemo(() => {
-    const rows = history.filter((h) => KEYS.includes(h.key as (typeof KEYS)[number]));
-    if (!rows.length) return null;
-    rows.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
-    const top = rows[0]!;
-    const when = top.updatedAt ? new Date(top.updatedAt) : null;
+    const rows = Array.isArray(history?.rows) ? history.rows : [];
+    const top = rows.find((row) =>
+      (row.changes ?? []).some((change) => KEYS.includes(change.key as (typeof KEYS)[number])),
+    );
+    if (!top) return null;
+    const when = top.createdAt ? new Date(top.createdAt) : null;
     const whenLabel =
       when && !Number.isNaN(when.getTime())
         ? when.toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
         : "—";
-    return `${top.updatedByName || top.updatedBy || "System"}, ${whenLabel}`;
+    return `${top.actorUserId || "System"}, ${whenLabel}`;
   }, [history]);
 
   const saveMutation = useMutation({

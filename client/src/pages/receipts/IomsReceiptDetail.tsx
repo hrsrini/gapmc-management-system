@@ -11,7 +11,7 @@ import QRCode from "qrcode";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { useYardLabels } from "@/hooks/useYardLabels";
-import { formatDisplayDateTime } from "@/lib/dateFormat";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
 import { fetchApiGet } from "@/lib/queryClient";
 import { parseUnifiedEntityId } from "@shared/unified-entity-id";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -19,6 +19,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { formatInr } from "@/lib/formatInr";
 import { Label } from "@/components/ui/label";
+import { receiptCancellationDisplayStatus, isReceiptCancelled } from "@shared/receipt-cancellation";
 
 function depositStatusBadgeVariant(status: string | null | undefined): "default" | "secondary" | "destructive" | "outline" {
   const s = String(status ?? "").trim();
@@ -91,6 +92,7 @@ interface IomsReceipt {
   createdBy: string;
   createdByName?: string | null;
   createdAt: string;
+  generatedAt?: string | null;
   rentArrearsDisclosure?: RentArrearsDisclosure | null;
   dishonourReason?: string | null;
   rentRecomputationNote?: string | null;
@@ -101,6 +103,9 @@ interface IomsReceipt {
   depositRecordStatus?: string | null;
   depositRecordId?: string | null;
   hasDishonouredChequeOnDeposit?: boolean;
+  cancellationStatus?: string | null;
+  cancellationRef?: string | null;
+  cancelledAt?: string | null;
 }
 
 export default function IomsReceiptDetail() {
@@ -382,9 +387,11 @@ export default function IomsReceiptDetail() {
               </a>
             </Button>
             <Button variant="outline" size="sm" onClick={() => downloadServerPdf()}>
-              <Download className="h-4 w-4 mr-1" /> PDF
+              <Download className="h-4 w-4 mr-1" /> {isReceiptCancelled(receipt.status, receipt.cancellationStatus) ? "Cancelled PDF" : "PDF"}
             </Button>
             {canUpdate &&
+              !isReceiptCancelled(receipt.status, receipt.cancellationStatus) &&
+              receipt.cancellationStatus !== "CancellationInProgress" &&
               (receipt.paymentMode === "Cheque" || receipt.paymentMode === "DD") &&
               (receipt.status === "Paid" || receipt.status === "Reconciled") && (
                 <Button variant="destructive" size="sm" onClick={() => setDishonourOpen(true)}>
@@ -394,6 +401,14 @@ export default function IomsReceiptDetail() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {isReceiptCancelled(receipt.status, receipt.cancellationStatus) && (
+            <Alert>
+              <AlertTitle>Cancelled – Null and Void</AlertTitle>
+              <AlertDescription>
+                This receipt was cancelled{receipt.cancellationRef ? ` (${receipt.cancellationRef})` : ""}. Every print is the watermarked cancelled copy. Cancellation does not result in a refund.
+              </AlertDescription>
+            </Alert>
+          )}
           <Dialog open={dishonourOpen} onOpenChange={setDishonourOpen}>
             <DialogContent>
               <DialogHeader>
@@ -557,7 +572,7 @@ export default function IomsReceiptDetail() {
                       : "secondary"
                 }
               >
-                {receipt.status}
+                {receiptCancellationDisplayStatus(receipt.status, receipt.cancellationStatus)}
               </Badge>
             </div>
             {(receipt.depositStatus || receipt.paymentMode === "Cash" || receipt.paymentMode === "Cheque" || receipt.paymentMode === "DD") && (
@@ -645,9 +660,9 @@ export default function IomsReceiptDetail() {
               </div>
             ) : null}
             <div>
-              <span className="text-muted-foreground">Created</span>
+              <span className="text-muted-foreground">Receipt Generated On</span>
               <br />
-              {formatDisplayDateTime(receipt.createdAt)} by {receipt.createdByName?.trim() || receipt.createdBy}
+              {formatReceiptGeneratedOnIst(receipt.generatedAt || receipt.createdAt)} by {receipt.createdByName?.trim() || receipt.createdBy}
             </div>
             {canMockPay && receipt.status === "Pending" && (
               <div className="md:col-span-2 no-print">

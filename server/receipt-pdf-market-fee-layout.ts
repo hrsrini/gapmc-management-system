@@ -13,7 +13,6 @@ import { pdfSafeText } from "./pdf-safe-text";
 import type { ReceiptPdfLayoutContext } from "./receipt-pdf-context";
 import {
   formatReceiptAmountCell,
-  formatReceiptGeneratedOnTimestamp,
   formatReceiptTotalLine,
 } from "./receipt-pdf-shared";
 import { drawReceiptAmountText } from "./receipt-pdf-rupee-font";
@@ -547,7 +546,7 @@ export function drawMarketFeeGaplmbReceiptSlip(
     });
     doc.font("Helvetica").fontSize(6.5).fillColor("#444");
     doc.text(
-      pdfSafeText(`Receipt Generated On: ${formatReceiptGeneratedOnTimestamp()}`),
+      pdfSafeText(`Receipt Generated On: ${ctx.generatedOnLabel || "—"}`),
       sigX,
       generatedOnY,
       { width: sigW, align: "right", lineBreak: false },

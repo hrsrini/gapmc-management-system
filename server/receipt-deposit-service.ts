@@ -240,12 +240,16 @@ export type UndepositedReceiptRow = {
 };
 
 function undepositedDepositStatusCond() {
-  return or(
-    eq(iomsReceipts.depositStatus, "Undeposited"),
-    and(
-      isNull(iomsReceipts.depositStatus),
-      inArray(iomsReceipts.paymentMode, ["Cash", "Cheque", "DD"]),
+  return and(
+    or(
+      eq(iomsReceipts.depositStatus, "Undeposited"),
+      and(
+        isNull(iomsReceipts.depositStatus),
+        inArray(iomsReceipts.paymentMode, ["Cash", "Cheque", "DD"]),
+      ),
     ),
+    sql`coalesce(${iomsReceipts.cancellationStatus}, '') NOT IN ('CancellationInProgress', 'Cancelled')`,
+    sql`${iomsReceipts.status} <> 'Cancelled'`,
   );
 }
 
@@ -442,6 +446,13 @@ export async function createReceiptDepositBatch(args: {
     }
     if (!isPhysicalDepositPaymentMode(r.paymentMode)) {
       throw new Error(`Receipt ${r.receiptNo} is not cash/cheque/DD`);
+    }
+    if (
+      r.status === "Cancelled" ||
+      r.cancellationStatus === "CancellationInProgress" ||
+      r.cancellationStatus === "Cancelled"
+    ) {
+      throw new Error(`Receipt ${r.receiptNo} is locked for cancellation and cannot be deposited`);
     }
   }
 
@@ -770,60 +781,12 @@ export async function reversePendingReceiptDeposit(args: {
   });
 }
 
-export async function reverseApprovedReceiptDeposit(args: {
+export async function reverseApprovedReceiptDeposit(_args: {
   depositId: string;
   reversalReason: string;
   reversedBy: string;
 }): Promise<{ ledgerMessages: string[]; releasedReceiptIds: string[] }> {
-  const reason = String(args.reversalReason ?? "").trim();
-  if (reason.length < MIN_DEPOSIT_REVERSAL_REASON_LEN) {
-    throw new Error(`Reversal reason must be at least ${MIN_DEPOSIT_REVERSAL_REASON_LEN} characters.`);
-  }
-  const [dep] = await db.select().from(receiptDeposits).where(eq(receiptDeposits.id, args.depositId)).limit(1);
-  if (!dep) throw new Error("Deposit not found");
-  if (dep.status !== "ApprovedSettled") {
-    throw new Error("Only ApprovedSettled deposits can be reversed by DA.");
-  }
-
-  const lines = await db
-    .select()
-    .from(receiptDepositLines)
-    .where(eq(receiptDepositLines.depositId, args.depositId));
-  const ts = nowIso();
-
-  // Claim Reversed first so concurrent reverse/approve cannot double-unwind settlement
-  const claimed = await db
-    .update(receiptDeposits)
-    .set({
-      status: "Reversed",
-      reversalReason: reason,
-      reversedBy: args.reversedBy,
-      reversedAt: ts,
-      updatedAt: ts,
-    })
-    .where(and(eq(receiptDeposits.id, args.depositId), eq(receiptDeposits.status, "ApprovedSettled")))
-    .returning({ id: receiptDeposits.id });
-  if (claimed.length === 0) {
-    throw new Error("Deposit is no longer ApprovedSettled (it may have been reversed concurrently).");
-  }
-
-  const ledgerMessages: string[] = [];
-  const releasedReceiptIds: string[] = [];
-  for (const line of lines) {
-    const [receipt] = await db.select().from(iomsReceipts).where(eq(iomsReceipts.id, line.receiptId)).limit(1);
-    if (!receipt) continue;
-    const ledgerRes = await recordChequeDishonourLedgerForM03Receipt(receipt);
-    if (ledgerRes.message) ledgerMessages.push(ledgerRes.message);
-    // Cover combined M-03 allocations, not only sourceRecordId
-    await revertM03InvoicesAfterChequeDishonour(receipt);
-    await db
-      .update(iomsReceipts)
-      .set({ depositStatus: "Undeposited", depositId: null })
-      .where(eq(iomsReceipts.id, line.receiptId));
-    releasedReceiptIds.push(line.receiptId);
-  }
-
-  return { ledgerMessages, releasedReceiptIds };
+  throw new Error("ApprovedSettled deposits cannot be reversed. A settled deposit is final.");
 }
 
 /** BR-RCP-34a: cheque dishonoured after bank deposit — flag deposit + Not Cleared receipt. */

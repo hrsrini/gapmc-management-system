@@ -166,6 +166,8 @@ export const SIDEBAR_MENU_GROUPS: SidebarMenuGroup[] = [
       { title: "Cash-in-hand", icon: Wallet, href: "/receipts/ioms/cash-in-hand", menuKey: "m05_cash_in_hand", requirePermission: { module: "M-05", action: "Read" } },
       { title: "Record deposit", icon: Landmark, href: "/receipts/ioms/deposit-entry", menuKey: "m05_record_deposit", requirePermission: { module: "M-05", action: "Create" } },
       { title: "Deposit register", icon: Landmark, href: "/receipts/ioms/deposits", menuKey: "m05_deposit_register", requirePermission: { module: "M-05", action: "Read" } },
+      { title: "Receipt cancellation", icon: FileText, href: "/receipts/ioms/cancellation", menuKey: "m05_receipt_cancellation", requirePermission: { module: "M-05", action: "Read" } },
+      { title: "Cancellation register", icon: ClipboardList, href: "/receipts/ioms/cancellation-register", menuKey: "m05_cancellation_register", requirePermission: { module: "M-05", action: "Read" } },
       { title: "Receipt reconciliation", icon: FileSignature, href: "/receipts/ioms/reconciliation", menuKey: "m05_reconciliation", requirePermission: { module: "M-05", action: "Read" } },
       { title: "IOMS Reports & Export", icon: BarChart3, href: "/reports/ioms", menuKey: "m05_ioms_reports", requirePermission: { module: "M-05", action: "Read" } },
     ],

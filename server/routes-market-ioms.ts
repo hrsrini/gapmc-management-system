@@ -63,6 +63,14 @@ import { assertTraderLicenceAccessibleInUserScope } from "./trader-licence-marke
 import { registerMarketTransactionWizardRoutes } from "./market-transaction-wizard-routes";
 import { issueMarketFeeReceiptForPurchaseTransaction } from "./market-purchase-receipt-issue";
 import { ensureM04ImmediateCommodityBackfill } from "./m04-immediate-transaction-backfill";
+import {
+  applyReportSearchAndSort,
+  buildCommodityArrivalsReport,
+  parseCommodityReportQuery,
+} from "./commodity-arrivals-report";
+import { buildCommodityArrivalsPdf } from "./commodity-arrivals-report-pdf";
+import { buildCommodityArrivalsWorkbook } from "./commodity-arrivals-report-xlsx";
+import { reportFileStem, type CommodityReportResult } from "@shared/commodity-arrivals-report";
 
 /** Trim; empty / whitespace → null so `??` does not keep bogus "" from joins. */
 function nzDisplayText(value: string | null | undefined): string | null {
@@ -805,176 +813,110 @@ export function registerMarketIomsRoutes(app: Express) {
     }
   });
 
-  // ----- Commodity arrival/price report (US-M04-007) -----
+  // ----- Commodity arrivals and price trend report -----
+  const snapshotVisibleToScope = (rowsJson: unknown, scopedIds: string[] | undefined) => {
+    if (!scopedIds || scopedIds.length === 0) return true;
+    const stored = Array.isArray(rowsJson) ? rowsJson[0] : null;
+    const report =
+      stored && typeof stored === "object" && stored !== null && "report" in stored
+        ? (stored as { report?: { locations?: Array<{ id?: string }> } }).report
+        : null;
+    const ids = report?.locations?.map((loc) => String(loc.id ?? "")).filter(Boolean) ?? [];
+    if (ids.length === 0) return true;
+    return ids.every((id) => scopedIds.includes(id));
+  };
+
+  const readCommodityReport = async (req: { query: Record<string, unknown>; scopedLocationIds?: string[] }) => {
+    const parsed = parseCommodityReportQuery(req.query, req.scopedLocationIds ?? null);
+    if (!parsed.ok) return parsed;
+    const report = await buildCommodityArrivalsReport(parsed.query);
+    return { ok: true as const, report };
+  };
+
+  const exportRows = (report: CommodityReportResult, query: Record<string, unknown>) => {
+    const q = String(query.q ?? "");
+    const summarySort = String(query.summarySort ?? "commodityName");
+    const summaryDir = String(query.summaryDir ?? "asc") === "desc" ? "desc" : "asc";
+    const periodSort = String(query.periodSort ?? "periodStart");
+    const periodDir = String(query.periodDir ?? "asc") === "desc" ? "desc" : "asc";
+    return {
+      summaryRows: applyReportSearchAndSort(report.summaryRows, "summary", q, summarySort, summaryDir),
+      periodRows: applyReportSearchAndSort(report.periodRows, "period", q, periodSort, periodDir),
+    };
+  };
+
   app.get("/api/ioms/market/reports/commodity-summary", async (req, res) => {
     try {
-      const yardId = String(req.query.yardId ?? "").trim(); // optional
-      const from = String(req.query.from ?? "").trim(); // YYYY-MM-DD
-      const to = String(req.query.to ?? "").trim(); // YYYY-MM-DD (inclusive)
-      const iso = /^\d{4}-\d{2}-\d{2}$/;
-      if (!iso.test(from) || !iso.test(to)) {
-        return sendApiError(res, 400, "MKT_REP_RANGE", "from and to must be YYYY-MM-DD");
-      }
-      if (to < from) return sendApiError(res, 400, "MKT_REP_RANGE", "to must be on/after from");
-
-      const scopedIds = req.scopedLocationIds;
-      const yardFilter = yardId ? [yardId] : scopedIds ?? [];
-      if (yardId && scopedIds && scopedIds.length > 0 && !scopedIds.includes(yardId)) {
-        return sendApiError(res, 403, "MKT_REP_YARD_DENIED", "You do not have access to this yard");
-      }
-
-      // Arrivals from yard purchases (Approved) in range.
-      const arrivalsConds = [
-        eq(purchaseTransactions.status, "Approved"),
-        gte(purchaseTransactions.transactionDate, from),
-        lte(purchaseTransactions.transactionDate, to),
-      ];
-      if (yardFilter.length > 0) arrivalsConds.push(inArray(purchaseTransactions.yardId, yardFilter));
-
-      const arrivalAgg = await db
-        .select({
-          yardId: purchaseTransactions.yardId,
-          commodityId: purchaseTransactions.commodityId,
-          qty: sql<number>`coalesce(sum(${purchaseTransactions.quantity}), 0)`,
-          value: sql<number>`coalesce(sum(${purchaseTransactions.declaredValue}), 0)`,
-          samples: sql<number>`count(*)`,
-        })
-        .from(purchaseTransactions)
-        .where(and(...arrivalsConds))
-        .groupBy(purchaseTransactions.yardId, purchaseTransactions.commodityId);
-
-      // Price trends from generated daily prices in range.
-      const priceConds = [gte(marketDailyPrices.date, from), lte(marketDailyPrices.date, to)];
-      if (yardFilter.length > 0) priceConds.push(inArray(marketDailyPrices.yardId, yardFilter));
-
-      const priceAgg = await db
-        .select({
-          yardId: marketDailyPrices.yardId,
-          commodityId: marketDailyPrices.commodityId,
-          min: sql<number>`min(${marketDailyPrices.minPriceInrPerUnit})`,
-          max: sql<number>`max(${marketDailyPrices.maxPriceInrPerUnit})`,
-          modalAvg: sql<number>`avg(${marketDailyPrices.modalPriceInrPerUnit})`,
-          days: sql<number>`count(*)`,
-        })
-        .from(marketDailyPrices)
-        .where(and(...priceConds))
-        .groupBy(marketDailyPrices.yardId, marketDailyPrices.commodityId);
-
-      const priceKey = (y: string, c: string) => `${y}::${c}`;
-      const priceByKey = new Map<string, (typeof priceAgg)[number]>();
-      for (const p of priceAgg) priceByKey.set(priceKey(String(p.yardId), String(p.commodityId)), p);
-
-      const rows = arrivalAgg.map((a) => {
-        const y = String(a.yardId);
-        const c = String(a.commodityId);
-        const p = priceByKey.get(priceKey(y, c));
-        return {
-          yardId: y,
-          commodityId: c,
-          totalQty: Math.round((Number(a.qty ?? 0) || 0) * 100) / 100,
-          totalValueInr: Math.round((Number(a.value ?? 0) || 0) * 100) / 100,
-          arrivalSamples: Number(a.samples ?? 0) || 0,
-          priceDays: p ? Number(p.days ?? 0) || 0 : 0,
-          minPrice: p ? Math.round((Number(p.min ?? 0) || 0) * 100) / 100 : null,
-          maxPrice: p ? Math.round((Number(p.max ?? 0) || 0) * 100) / 100 : null,
-          modalPriceAvg: p ? Math.round((Number(p.modalAvg ?? 0) || 0) * 100) / 100 : null,
-        };
-      });
-
-      res.json({ from, to, yardId: yardId || null, rows });
+      const result = await readCommodityReport(req as { query: Record<string, unknown>; scopedLocationIds?: string[] });
+      if (!result.ok) return sendApiError(res, 400, "MKT_REP_RANGE", result.message);
+      res.json(result.report);
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to build commodity summary report");
     }
   });
 
+  app.get("/api/ioms/market/reports/commodity-summary/pdf", async (req, res) => {
+    try {
+      const result = await readCommodityReport(req as { query: Record<string, unknown>; scopedLocationIds?: string[] });
+      if (!result.ok) return sendApiError(res, 400, "MKT_REP_RANGE", result.message);
+      const view = String(req.query.view ?? "summary") === "period" ? "period" : "summary";
+      const rows = exportRows(result.report, req.query as Record<string, unknown>);
+      const pdf = await buildCommodityArrivalsPdf({
+        report: result.report,
+        view,
+        rows: view === "period" ? rows.periodRows : rows.summaryRows,
+        generatedBy: req.user?.name || req.user?.email || "User",
+      });
+      const filename = `${reportFileStem(result.report.locationLabel, result.report.period, result.report.from, result.report.to)}.pdf`;
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.send(pdf);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to export commodity report PDF");
+    }
+  });
+
+  app.get("/api/ioms/market/reports/commodity-summary/xlsx", async (req, res) => {
+    try {
+      const result = await readCommodityReport(req as { query: Record<string, unknown>; scopedLocationIds?: string[] });
+      if (!result.ok) return sendApiError(res, 400, "MKT_REP_RANGE", result.message);
+      const rows = exportRows(result.report, req.query as Record<string, unknown>);
+      const xlsx = await buildCommodityArrivalsWorkbook({
+        report: result.report,
+        summaryRows: rows.summaryRows,
+        periodRows: rows.periodRows,
+      });
+      const filename = `${reportFileStem(result.report.locationLabel, result.report.period, result.report.from, result.report.to)}.xlsx`;
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.send(xlsx);
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to export commodity report Excel");
+    }
+  });
+
   app.post("/api/ioms/market/reports/commodity-summary/generate", async (req, res) => {
     try {
-      const body = req.body as Record<string, unknown>;
-      const reportKind = String(body.reportKind ?? "Custom").trim();
-      const yardId = body.yardId != null && String(body.yardId).trim() !== "" ? String(body.yardId).trim() : null;
-      const from = String(body.from ?? "").trim();
-      const to = String(body.to ?? "").trim();
-      const iso = /^\d{4}-\d{2}-\d{2}$/;
-      if (!iso.test(from) || !iso.test(to) || to < from) {
-        return sendApiError(res, 400, "MKT_REP_RANGE", "from/to must be YYYY-MM-DD and to >= from");
-      }
-      const scopedIds = req.scopedLocationIds;
-      if (yardId && scopedIds && scopedIds.length > 0 && !scopedIds.includes(yardId)) {
-        return sendApiError(res, 403, "MKT_REP_YARD_DENIED", "You do not have access to this yard");
-      }
-
-      // Reuse the same aggregation logic as the GET endpoint by inlining.
-      const yardFilter = yardId ? [yardId] : scopedIds ?? [];
-      const arrivalsConds = [
-        eq(purchaseTransactions.status, "Approved"),
-        gte(purchaseTransactions.transactionDate, from),
-        lte(purchaseTransactions.transactionDate, to),
-      ];
-      if (yardFilter.length > 0) arrivalsConds.push(inArray(purchaseTransactions.yardId, yardFilter));
-      const arrivalAgg = await db
-        .select({
-          yardId: purchaseTransactions.yardId,
-          commodityId: purchaseTransactions.commodityId,
-          qty: sql<number>`coalesce(sum(${purchaseTransactions.quantity}), 0)`,
-          value: sql<number>`coalesce(sum(${purchaseTransactions.declaredValue}), 0)`,
-          samples: sql<number>`count(*)`,
-        })
-        .from(purchaseTransactions)
-        .where(and(...arrivalsConds))
-        .groupBy(purchaseTransactions.yardId, purchaseTransactions.commodityId);
-
-      const priceConds = [gte(marketDailyPrices.date, from), lte(marketDailyPrices.date, to)];
-      if (yardFilter.length > 0) priceConds.push(inArray(marketDailyPrices.yardId, yardFilter));
-      const priceAgg = await db
-        .select({
-          yardId: marketDailyPrices.yardId,
-          commodityId: marketDailyPrices.commodityId,
-          min: sql<number>`min(${marketDailyPrices.minPriceInrPerUnit})`,
-          max: sql<number>`max(${marketDailyPrices.maxPriceInrPerUnit})`,
-          modalAvg: sql<number>`avg(${marketDailyPrices.modalPriceInrPerUnit})`,
-          days: sql<number>`count(*)`,
-        })
-        .from(marketDailyPrices)
-        .where(and(...priceConds))
-        .groupBy(marketDailyPrices.yardId, marketDailyPrices.commodityId);
-
-      const priceKey = (y: string, c: string) => `${y}::${c}`;
-      const priceByKey = new Map<string, (typeof priceAgg)[number]>();
-      for (const p of priceAgg) priceByKey.set(priceKey(String(p.yardId), String(p.commodityId)), p);
-
-      const rows = arrivalAgg.map((a) => {
-        const y = String(a.yardId);
-        const c = String(a.commodityId);
-        const p = priceByKey.get(priceKey(y, c));
-        return {
-          yardId: y,
-          commodityId: c,
-          totalQty: Math.round((Number(a.qty ?? 0) || 0) * 100) / 100,
-          totalValueInr: Math.round((Number(a.value ?? 0) || 0) * 100) / 100,
-          arrivalSamples: Number(a.samples ?? 0) || 0,
-          priceDays: p ? Number(p.days ?? 0) || 0 : 0,
-          minPrice: p ? Math.round((Number(p.min ?? 0) || 0) * 100) / 100 : null,
-          maxPrice: p ? Math.round((Number(p.max ?? 0) || 0) * 100) / 100 : null,
-          modalPriceAvg: p ? Math.round((Number(p.modalAvg ?? 0) || 0) * 100) / 100 : null,
-        };
-      });
-
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await readCommodityReport({ query: body, scopedLocationIds: req.scopedLocationIds });
+      if (!result.ok) return sendApiError(res, 400, "MKT_REP_RANGE", result.message);
+      const report = result.report;
       const id = nanoid();
       const generatedAt = new Date().toISOString();
-      const generatedBy = req.user?.id ?? null;
       await db.insert(marketCommodityReportSnapshots).values({
         id,
-        reportKind: reportKind || "Custom",
-        yardId,
-        from,
-        to,
-        rowsJson: rows,
+        reportKind: report.period,
+        yardId: report.locationId,
+        from: report.from,
+        to: report.to,
+        rowsJson: [{ version: 2, report }],
         generatedAt,
-        generatedBy,
+        generatedBy: req.user?.id ?? null,
       });
-
-      res.status(201).json({ ok: true, id, reportKind: reportKind || "Custom", yardId, from, to, rows: rows.length });
+      res.status(201).json({ ok: true, id, reportKind: report.period, yardId: report.locationId, from: report.from, to: report.to });
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to generate commodity report snapshot");
@@ -988,12 +930,12 @@ export function registerMarketIomsRoutes(app: Express) {
       const conditions = [];
       if (yardId) conditions.push(eq(marketCommodityReportSnapshots.yardId, yardId));
       if (scopedIds && scopedIds.length > 0) {
-        // allow null (HO) + scoped yard ids
         conditions.push(or(isNull(marketCommodityReportSnapshots.yardId), inArray(marketCommodityReportSnapshots.yardId, scopedIds)));
       }
       const base = db.select().from(marketCommodityReportSnapshots).orderBy(desc(marketCommodityReportSnapshots.generatedAt)).limit(100);
       const list = conditions.length ? await base.where(and(...conditions)) : await base;
-      res.json(list.map((r) => ({ ...r, rowsJson: undefined })));
+      const visible = list.filter((snapshot) => snapshotVisibleToScope(snapshot.rowsJson, scopedIds));
+      res.json(visible.map((r) => ({ ...r, rowsJson: undefined })));
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to list commodity report snapshots");
@@ -1009,12 +951,21 @@ export function registerMarketIomsRoutes(app: Express) {
       if (scopedIds && scopedIds.length > 0 && row.yardId && !scopedIds.includes(String(row.yardId))) {
         return sendApiError(res, 404, "MKT_REP_SNAPSHOT_NOT_FOUND", "Snapshot not found");
       }
-      res.json(row);
+      if (!snapshotVisibleToScope(row.rowsJson, scopedIds)) {
+        return sendApiError(res, 404, "MKT_REP_SNAPSHOT_NOT_FOUND", "Snapshot not found");
+      }
+      const stored = Array.isArray(row.rowsJson) ? row.rowsJson[0] : null;
+      const report =
+        stored && typeof stored === "object" && stored !== null && "report" in stored
+          ? (stored as { report: CommodityReportResult }).report
+          : null;
+      res.json({ ...row, report });
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to fetch snapshot");
     }
   });
+
 
   // ----- Market fee advance ledger (US-M04-004) -----
   app.get("/api/ioms/market/advance-ledger", async (req, res) => {
@@ -1829,16 +1780,38 @@ export function registerMarketIomsRoutes(app: Express) {
     }
   });
 
-  // ----- Farmers (scoped by user yards) -----
+  /** Farmer Master is organization-wide. Registration yard is provenance only. */
+  async function findFarmerIdentityConflict(opts: {
+    excludeId?: string;
+    farmerCode?: string | null;
+    krishiCardNo?: string | null;
+    mobile?: string | null;
+  }) {
+    const code = String(opts.farmerCode ?? "").trim();
+    const krishi = String(opts.krishiCardNo ?? "").trim();
+    const mobile = String(opts.mobile ?? "").trim();
+    const clauses = [];
+    if (code) clauses.push(sql`lower(trim(${farmers.farmerCode})) = ${code.toLowerCase()}`);
+    if (krishi) clauses.push(sql`lower(trim(${farmers.krishiCardNo})) = ${krishi.toLowerCase()}`);
+    if (mobile) clauses.push(eq(farmers.mobile, mobile));
+    if (!clauses.length) return null;
+    const rows = await db.select().from(farmers).where(or(...clauses));
+    return rows.find((row) => row.id !== opts.excludeId) ?? null;
+  }
+
+  function farmerDuplicateMessage(existing: { name: string; farmerCode: string | null }) {
+    const code = String(existing.farmerCode ?? "").trim();
+    return code
+      ? `This farmer is already registered as ${existing.name} (${code}). Select the existing Farmer Master record.`
+      : `This farmer is already registered as ${existing.name}. Select the existing Farmer Master record.`;
+  }
+
+  // ----- Farmers (central Farmer Master; visible at every location) -----
   app.get("/api/ioms/farmers", async (req, res) => {
     try {
       const yardId = req.query.yardId as string | undefined;
-      const conditions = [];
-      const scopedIds = req.scopedLocationIds;
-      if (scopedIds && scopedIds.length > 0) conditions.push(inArray(farmers.yardId, scopedIds));
-      if (yardId) conditions.push(eq(farmers.yardId, yardId));
       const base = db.select().from(farmers).orderBy(farmers.name);
-      const list = conditions.length > 0 ? await base.where(and(...conditions)) : await base;
+      const list = yardId ? await base.where(eq(farmers.yardId, yardId)) : await base;
       res.json(list);
     } catch (e) {
       console.error(e);
@@ -1889,6 +1862,16 @@ export function registerMarketIomsRoutes(app: Express) {
       if (requireFull && !mobileNorm) {
         return sendApiError(res, 400, "FARMER_MOBILE_REQUIRED", "Mobile No. is required (10-digit Indian mobile).");
       }
+      const duplicate = await findFarmerIdentityConflict({
+        farmerCode: farmerCode || null,
+        krishiCardNo: krishiCardNo || null,
+        mobile: mobileNorm,
+      });
+      if (duplicate) {
+        return sendApiError(res, 409, "FARMER_DUPLICATE", farmerDuplicateMessage(duplicate), {
+          existingFarmerId: duplicate.id,
+        });
+      }
       const id = nanoid();
       await db.insert(farmers).values({
         id,
@@ -1919,9 +1902,6 @@ export function registerMarketIomsRoutes(app: Express) {
       const [existing] = await db.select().from(farmers).where(eq(farmers.id, id)).limit(1);
       if (!existing) return sendApiError(res, 404, "IOMS_FARMER_NOT_FOUND", "Not found");
       const scopedIds = req.scopedLocationIds;
-      if (scopedIds && scopedIds.length > 0 && !scopedIds.includes(existing.yardId)) {
-        return sendApiError(res, 404, "IOMS_FARMER_NOT_FOUND", "Not found");
-      }
       const body = req.body;
       const updates: Record<string, unknown> = {};
       ["name", "yardId", "farmerCode", "krishiCardNo", "address", "village", "taluk", "district", "state"].forEach((k) => {
@@ -1982,8 +1962,25 @@ export function registerMarketIomsRoutes(app: Express) {
       if (!nextMobile) {
         return sendApiError(res, 400, "FARMER_MOBILE_REQUIRED", "Mobile No. is required (10-digit Indian mobile).");
       }
-      if (updates.yardId && scopedIds && scopedIds.length > 0 && !scopedIds.includes(updates.yardId as string)) {
+      if (
+        updates.yardId &&
+        String(updates.yardId) !== existing.yardId &&
+        scopedIds &&
+        scopedIds.length > 0 &&
+        !scopedIds.includes(updates.yardId as string)
+      ) {
         return sendApiError(res, 403, "IOMS_MARKET_YARD_ACCESS_DENIED", "You do not have access to this yard");
+      }
+      const duplicate = await findFarmerIdentityConflict({
+        excludeId: id,
+        farmerCode: updates.farmerCode !== undefined ? nextCode : null,
+        krishiCardNo: updates.krishiCardNo !== undefined ? nextKrishi : null,
+        mobile: updates.mobile !== undefined ? nextMobile : null,
+      });
+      if (duplicate) {
+        return sendApiError(res, 409, "FARMER_DUPLICATE", farmerDuplicateMessage(duplicate), {
+          existingFarmerId: duplicate.id,
+        });
       }
       await db.update(farmers).set(updates as Record<string, string | null>).where(eq(farmers.id, id));
       const [row] = await db.select().from(farmers).where(eq(farmers.id, id));

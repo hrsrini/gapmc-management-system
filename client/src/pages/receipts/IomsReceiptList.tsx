@@ -18,6 +18,8 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "wouter";
 import { formatInr } from "@/lib/formatInr";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
+import { receiptCancellationDisplayStatus } from "@shared/receipt-cancellation";
 import { Receipt, AlertCircle, ExternalLink } from "lucide-react";
 function formatReceiptSource(r: {
   sourceModule: string | null;
@@ -57,11 +59,13 @@ interface IomsReceipt {
   totalAmount: number;
   paymentMode: string;
   status: string;
+  cancellationStatus?: string | null;
   sourceModule: string | null;
   sourceRecordId?: string | null;
   sourceInvoiceNo?: string | null;
   sourceInvoicePeriodMonth?: string | null;
   createdAt: string;
+  generatedAt?: string | null;
 }
 
 export default function IomsReceiptList() {
@@ -89,7 +93,7 @@ export default function IomsReceiptList() {
       { key: "_total", header: "Amount", sortField: "totalAmount" },
       { key: "paymentMode", header: "Mode" },
       { key: "_status", header: "Status", sortField: "status" },
-      { key: "createdAt", header: "Created" },
+      { key: "_generated", header: "Generated", sortField: "generatedAt" },
       { key: "_verify", header: "" },
     ],
     [],
@@ -111,17 +115,23 @@ export default function IomsReceiptList() {
       totalAmount: r.totalAmount,
       _total: `${formatInr(Number(r.totalAmount))}`,
       paymentMode: r.paymentMode,
-      status: r.status,
+      status: receiptCancellationDisplayStatus(r.status, r.cancellationStatus),
       _status: (
         <Badge
           variant={
-            r.status === "Paid" ? "default" : r.status === "Reversed" || r.status === "Failed" ? "destructive" : "secondary"
+            r.status === "Paid" && r.cancellationStatus !== "Cancelled" && r.cancellationStatus !== "CancellationInProgress"
+              ? "default"
+              : r.status === "Reversed" || r.status === "Failed" || r.status === "Cancelled" || r.cancellationStatus === "Cancelled"
+                ? "destructive"
+                : "secondary"
           }
         >
-          {r.status}
+          {receiptCancellationDisplayStatus(r.status, r.cancellationStatus)}
         </Badge>
       ),
       createdAt: r.createdAt,
+      generatedAt: r.generatedAt || r.createdAt,
+      _generated: formatReceiptGeneratedOnIst(r.generatedAt || r.createdAt),
       _verify: (
         <a
           href={`/verify/${encodeURIComponent(r.receiptNo)}`}
@@ -199,7 +209,7 @@ export default function IomsReceiptList() {
               columns={receiptColumns}
               sourceRows={receiptRows}
               searchKeys={["receiptNo", "revenueHead", "sourceLabel", "payerName", "paymentMode", "status"]}
-              defaultSortKey="createdAt"
+              defaultSortKey="generatedAt"
               defaultSortDir="desc"
               emptyMessage="No IOMS receipts yet. Receipts are created by other modules (M-02, M-03, M-04, M-06, M-08)."
               resetPageDependency={url}

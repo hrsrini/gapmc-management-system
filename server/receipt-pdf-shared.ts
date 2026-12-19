@@ -1,4 +1,5 @@
 import { integerInrToWords } from "./inr-amount-words";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
 
 /** Receipt face date: DD-MM-YYYY (e.g. 21-05-2025) per GAPLMB sample. */
 export function formatReceiptDateDmYyyy(isoLike: string | null | undefined): string {
@@ -131,20 +132,9 @@ export function marketFeeReceiptTitleForYard(
   return code ? `${code.toUpperCase()} - Market Fee Receipt` : "Market Fee Receipt";
 }
 
-/** Format receipt generation timestamp as `DD-MM-YYYY, HH:MM:SS` in IST timezone. */
-export function formatReceiptGeneratedOnTimestamp(d: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(d);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
-  return `${get("day")}-${get("month")}-${get("year")}, ${get("hour")}:${get("minute")}:${get("second")}`;
+/** Format a stored receipt generation timestamp as `DD-MM-YYYY, HH:MM:SS` in IST. */
+export function formatReceiptGeneratedOnTimestamp(d: Date): string {
+  return formatReceiptGeneratedOnIst(d);
 }
 
 /** Manual / miscellaneous IOMS receipts (non-rent, non-market-fee). */

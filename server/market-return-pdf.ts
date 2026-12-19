@@ -224,7 +224,6 @@ export async function buildMarketReturnPdf(params: {
     trader,
     commodityById = {},
     purchaseSplitByCommodityId,
-    directorName,
   } = params;
   const PDFDocument = await loadPdfDocumentConstructor();
   const generatedAt = formatGeneratedAtIst();
@@ -236,8 +235,6 @@ export async function buildMarketReturnPdf(params: {
   const isLate = Boolean(ret.lateSubmissionFlag) || daysLate > 0;
   const fee = Number(ret.totalMarketFeeInr ?? 0) || 0;
   const interest = Number(ret.interestAmountInr ?? 0) || 0;
-  const director = String(directorName ?? "").trim() || "Ulhas Umarye";
-
   const pdfLines = resolveLines(lines, commodityById, purchaseSplitByCommodityId);
   const pages = chunkPages(pdfLines);
   const pageCount = pages.length;
@@ -286,7 +283,7 @@ export async function buildMarketReturnPdf(params: {
       y += 16;
 
       doc.font("Helvetica").fontSize(9);
-      doc.text("Name of the Trader / C. Agent:", left, y);
+      doc.text("Name of the Trader:", left, y);
       doc.font("Helvetica-Bold");
       doc.text(pdfSafeText(trader.firmName || "—"), left + 160, y, {
         width: contentWidth - 160,
@@ -479,28 +476,18 @@ export async function buildMarketReturnPdf(params: {
         width: contentWidth * 0.55,
       });
 
-      // Stamp + director + signature on last page (and lightly on earlier pages for continuity)
       const rightBlockX = left + contentWidth * 0.62;
-      let ry = afterTableY + 10;
       if (isLast) {
-        doc.strokeColor("#000");
-        doc.rect(rightBlockX, ry, contentWidth * 0.38 - 4, 36).stroke();
-        doc.font("Helvetica").fontSize(8);
-        doc.text("Stamp (if applicable)", rightBlockX + 6, ry + 12, {
-          width: contentWidth * 0.38 - 16,
+        doc.font("Helvetica").fontSize(8).fillColor("#000");
+        doc.text("Stamp (if applicable)", rightBlockX, afterTableY + 22, {
+          width: contentWidth * 0.38 - 4,
           align: "center",
         });
-        ry += 42;
-        doc.font("Helvetica-Bold").fontSize(9);
-        doc.text(`Director: ${pdfSafeText(director)}`, rightBlockX, ry, {
-          width: contentWidth * 0.38 - 4,
-        });
-        ry += 16;
-      } else {
-        ry = y;
       }
-      doc.font("Helvetica").fontSize(9);
-      doc.text("Signature of Trader / C. Agent", rightBlockX, Math.max(ry, y), {
+      // Keep signature beside Return No / Note.
+      const ry = isLast ? afterTableY + 68 : y;
+      doc.font("Helvetica").fontSize(9).fillColor("#000");
+      doc.text("Signature of Trader", rightBlockX, Math.max(ry, y), {
         width: contentWidth * 0.38 - 4,
       });
       doc.text(`Date : ${submitDate}`, rightBlockX, Math.max(ry, y) + 14, {

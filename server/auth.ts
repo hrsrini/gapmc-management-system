@@ -531,6 +531,7 @@ export function getModuleForPath(path: string): string | null {
   if (
     path.startsWith("/api/ioms/receipts") ||
     path.startsWith("/api/ioms/receipt-deposits") ||
+    path.startsWith("/api/ioms/receipt-cancellations") ||
     path.startsWith("/api/ioms/reports/tally-export")
   )
     return "M-05";

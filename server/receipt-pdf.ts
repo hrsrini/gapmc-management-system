@@ -15,6 +15,8 @@ import {
   MAX_TALLY_LINES_PER_A5,
 } from "./receipt-pdf-layout";
 import { readUploadedReceiptLogoBuffer } from "./receipt-logo-storage";
+import { stampCancelledReceiptPage } from "./receipt-cancellation-record-pdf";
+import { isReceiptCancelled } from "@shared/receipt-cancellation";
 
 type ReceiptRow = InferSelectModel<typeof iomsReceipts>;
 
@@ -72,6 +74,7 @@ export async function buildIomsReceiptPdf(params: {
   const doc = new PDFDocument({
     size: "A4",
     margins: { top: A4_MARGIN, bottom: A4_MARGIN, left: A4_MARGIN, right: A4_MARGIN },
+    bufferPages: true,
   });
   const chunks: Buffer[] = [];
   doc.on("data", (c: Buffer) => chunks.push(c));
@@ -118,6 +121,14 @@ export async function buildIomsReceiptPdf(params: {
       console.info(
         `[receipt-pdf] paginated ${layoutCtx.rows.length} particulars into A5 chunks of ≤${MAX_TALLY_LINES_PER_A5} (${receipt.receiptNo})`,
       );
+    }
+
+    if (isReceiptCancelled(receipt.status, receipt.cancellationStatus)) {
+      const range = doc.bufferedPageRange();
+      for (let i = 0; i < range.count; i++) {
+        doc.switchToPage(range.start + i);
+        stampCancelledReceiptPage(doc, receipt);
+      }
     }
 
     doc.end();
