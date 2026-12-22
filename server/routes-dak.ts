@@ -6,6 +6,7 @@
  * - Inward: Receiving Location
  * - Outward: Dispatching Location
  * Non-admin: stamped from Active Login Location; lists filter by that location (not by creator).
+ * Each location, including Head Office, sees only its own inward and outward entries.
  * Admin: may choose any location on save; may view all locations (optional ?yardId= filter).
  */
 import type { Express, NextFunction, Request, Response } from "express";
@@ -57,14 +58,23 @@ function isDakAdmin(req: Express.Request): boolean {
   return Boolean(req.user?.isAdmin);
 }
 
+/**
+ * Correspondence is independent per location.
+ * Non-admin users, including Head Office, are limited to the Active Login Location.
+ * Do not use req.scopedLocationIds here: a Head Office login expands that list to every active location.
+ */
 function getDakScopedIds(req: Express.Request): string[] {
-  const scoped = (req as Express.Request & { scopedLocationIds?: string[] }).scopedLocationIds;
-  return Array.isArray(scoped) ? scoped.filter((id) => Boolean(id && String(id).trim())) : [];
+  const active = String(
+    req.user?.activeLoginLocationId ??
+      (req.session as { activeLoginLocationId?: string } | undefined)?.activeLoginLocationId ??
+      "",
+  ).trim();
+  return active ? [active] : [];
 }
 
 /**
  * Access by Receiving/Dispatching location — not by who created the record.
- * Admin: all locations. Non-admin: Active Login scope only; null yardId is out of scope.
+ * Admin: all locations. Non-admin: Active Login Location only; null yardId is out of scope.
  */
 function dakYardInScope(req: Express.Request, yardId: string | null): boolean {
   if (isDakAdmin(req)) return true;
@@ -234,7 +244,8 @@ export function registerDakRoutes(app: Express) {
           fromDate: req.query.fromDate != null ? String(req.query.fromDate) : undefined,
           toDate: req.query.toDate != null ? String(req.query.toDate) : undefined,
           subject: req.query.subject != null ? String(req.query.subject) : undefined,
-          yardId: filterYardId,
+          // Only Admin may choose another Receiving Location. Others stay on Active Login Location.
+          yardId: isDakAdmin(req) ? filterYardId : undefined,
           scopedLocationIds: isDakAdmin(req) ? undefined : getDakScopedIds(req),
           adminUnrestricted: isDakAdmin(req),
         });
@@ -624,7 +635,8 @@ export function registerDakRoutes(app: Express) {
           fromDate: req.query.fromDate != null ? String(req.query.fromDate) : undefined,
           toDate: req.query.toDate != null ? String(req.query.toDate) : undefined,
           subject: req.query.subject != null ? String(req.query.subject) : undefined,
-          yardId: filterYardId,
+          // Only Admin may choose another Dispatching Location. Others stay on Active Login Location.
+          yardId: isDakAdmin(req) ? filterYardId : undefined,
           scopedLocationIds: isDakAdmin(req) ? undefined : getDakScopedIds(req),
           adminUnrestricted: isDakAdmin(req),
         });
