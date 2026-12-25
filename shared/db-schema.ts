@@ -884,6 +884,12 @@ export const leaveRequests = gapmc.table("leave_requests", {
   supersededByLeaveId: text("superseded_by_leave_id"),
   /** YYYY-MM-DD leave application date (user-entered; used on Form-1 and sanction READ). */
   appliedAt: text("applied_at"),
+  /** ISO timestamp when the employee saved the leave application. */
+  createdAt: text("created_at"),
+  /** ISO timestamp when the leave was verified. */
+  verifiedAt: text("verified_at"),
+  /** ISO timestamp when the leave was approved. */
+  approvedAt: text("approved_at"),
   /** YYYY-MM-DD sanction order date fixed at DA approval (stable on re-download). */
   orderDate: text("order_date"),
   /**

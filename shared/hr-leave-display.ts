@@ -1,5 +1,65 @@
 /** M-01 leave document display (Sanction Order PDF + UI preview). */
 
+/** Office address printed on leave applications and joining reports. */
+export const GAPLMB_LEAVE_OFFICE_ADDRESS = "Arlem, Raia, Salcete, Goa";
+
+export const LEAVE_TYPE_DISPLAY_LABELS: Record<string, string> = {
+  EL: "Earned Leave",
+  HPL: "Half Pay Leave",
+  COMMUTED: "Commuted Leave",
+  CL: "Casual Leave",
+  RH: "Restricted Holiday",
+  SPL_H: "Special Holiday",
+  ML: "Maternity Leave",
+  PL: "Paternity Leave",
+  EOL: "Extraordinary Leave",
+  CCL: "Child Care Leave",
+};
+
+export function leaveTypeDisplayName(code: string | null | undefined): string {
+  const key = String(code ?? "").trim().toUpperCase();
+  return LEAVE_TYPE_DISPLAY_LABELS[key] ?? (key || "Leave");
+}
+
+/** Balance line on short leave applications, using the full leave category name. */
+export function leaveBalanceDisplayLabel(code: string | null | undefined): string {
+  const key = String(code ?? "").trim().toUpperCase();
+  if (key === "COMMUTED" || key === "HPL") return "Half Pay Leave";
+  if (key === "SPL_H") return "Special Holiday Leave";
+  if (key === "RH") return "Restricted Holiday";
+  return leaveTypeDisplayName(key);
+}
+
+/** Date and time in India Standard Time, for leave printouts. */
+export function formatLeaveStampIst(iso: string | null | undefined): { date: string; time: string } | null {
+  const raw = String(iso ?? "").trim();
+  if (!raw || !/\d{2}:\d{2}/.test(raw)) return null;
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(dt);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return {
+    date: `${get("day")}/${get("month")}/${get("year")}`,
+    time: `${get("hour")}:${get("minute")}:${get("second")}`,
+  };
+}
+
+export function formatLeaveStampLine(iso: string | null | undefined, fallbackDate?: string | null): string {
+  const stamp = formatLeaveStampIst(iso);
+  if (stamp) return `Date: ${stamp.date}    Time: ${stamp.time}`;
+  const date = formatLeaveOrderDateDisplay(fallbackDate);
+  return date ? `Date: ${date}` : "Date: —";
+}
+
 /** Exact message when the entire leave period is a single Public Holiday day. */
 export const LEAVE_PUBLIC_HOLIDAY_MESSAGE =
   "The selected date is a Public Holiday. Leave cannot be applied for this date. Please select another date.";

@@ -20,15 +20,50 @@ function ymdFromIsoish(raw: string | null | undefined): string {
   return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : "";
 }
 
-/** Leave application date from the Create audit row (YYYY-MM-DD), or "". */
-export async function resolveLeaveApplicationDateFromAudit(leaveRequestId: string): Promise<string> {
+async function firstAuditTimestamp(
+  leaveRequestId: string,
+  action: string,
+  status?: string,
+): Promise<string> {
+  const conditions = [
+    eq(auditLog.module, "HR"),
+    eq(auditLog.action, action),
+    eq(auditLog.recordId, leaveRequestId),
+  ];
+  if (status) conditions.push(sql`COALESCE(${auditLog.afterValue}->>'status', '') = ${status}`);
   const [row] = await db
     .select({ createdAt: auditLog.createdAt })
     .from(auditLog)
-    .where(and(eq(auditLog.module, "HR"), eq(auditLog.action, "Create"), eq(auditLog.recordId, leaveRequestId)))
+    .where(and(...conditions))
     .orderBy(asc(auditLog.createdAt))
     .limit(1);
-  return ymdFromIsoish(row?.createdAt);
+  return String(row?.createdAt ?? "").trim();
+}
+
+/** Full ISO timestamp when the leave application was saved, or "". */
+export async function resolveLeaveEnteredAt(leaveRequestId: string, stored?: string | null): Promise<string> {
+  const saved = String(stored ?? "").trim();
+  if (saved) return saved;
+  return firstAuditTimestamp(leaveRequestId, "Create");
+}
+
+/** Full ISO timestamp when the leave was verified, or "". */
+export async function resolveLeaveVerifiedAt(leaveRequestId: string, stored?: string | null): Promise<string> {
+  const saved = String(stored ?? "").trim();
+  if (saved) return saved;
+  return firstAuditTimestamp(leaveRequestId, "Update", "Verified");
+}
+
+/** Full ISO timestamp when the leave was approved, or "". */
+export async function resolveLeaveApprovedAt(leaveRequestId: string, stored?: string | null): Promise<string> {
+  const saved = String(stored ?? "").trim();
+  if (saved) return saved;
+  return firstAuditTimestamp(leaveRequestId, "Update", "Approved");
+}
+
+/** Leave application date from the Create audit row (YYYY-MM-DD), or "". */
+export async function resolveLeaveApplicationDateFromAudit(leaveRequestId: string): Promise<string> {
+  return ymdFromIsoish(await firstAuditTimestamp(leaveRequestId, "Create"));
 }
 
 /** Sanction order date from the first Approved status Update in audit (YYYY-MM-DD), or "". */

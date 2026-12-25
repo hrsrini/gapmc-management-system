@@ -109,6 +109,7 @@ import { inclusiveCalendarDays } from "./hr-leave-utils";
 import {
   formatLeaveOrderDateDisplay,
   leaveSupportingDocRequired,
+  leaveTypeDisplayName,
   leaveTypeSkipsBalanceDebit,
 } from "@shared/hr-leave-display";
 import { normalizeIsoCalendarYmd } from "@shared/iso-calendar-ymd";
@@ -642,6 +643,38 @@ async function generateAndStoreLeaveCancellationOrder(leaveId: string): Promise<
   }
 }
 
+/** A joining-report acknowledgement counts only when it was recorded by someone other than the applicant. */
+async function leaveRowsWithOfficerJoiningAck<
+  T extends {
+    employeeId: string;
+    joiningReportAckAt: string | null;
+    joiningReportAckBy: string | null;
+    joiningReportAckRemarks: string | null;
+  },
+>(rows: T[]): Promise<T[]> {
+  const ackUserIds = [...new Set(rows.map((row) => String(row.joiningReportAckBy ?? "").trim()).filter(Boolean))];
+  if (ackUserIds.length === 0) return rows;
+  const ackUsers = await db
+    .select({ id: users.id, employeeId: users.employeeId })
+    .from(users)
+    .where(inArray(users.id, ackUserIds));
+  const employeeByUserId = new Map(ackUsers.map((user) => [user.id, String(user.employeeId ?? "").trim()]));
+  return rows.map((row) => {
+    const ackBy = String(row.joiningReportAckBy ?? "").trim();
+    if (!row.joiningReportAckAt || !ackBy) return row;
+    const ackEmployeeId = employeeByUserId.get(ackBy) ?? "";
+    if (ackEmployeeId && ackEmployeeId === row.employeeId) {
+      return {
+        ...row,
+        joiningReportAckAt: null,
+        joiningReportAckBy: null,
+        joiningReportAckRemarks: null,
+      };
+    }
+    return row;
+  });
+}
+
 export function registerHrRoutes(app: Express) {
   registerHrPostingUpdateRoutes(app);
   const now = () => new Date().toISOString();
@@ -656,7 +689,46 @@ export function registerHrRoutes(app: Express) {
         .from(employeeDocuments)
         .where(eq(employeeDocuments.employeeId, employeeId))
         .orderBy(desc(employeeDocuments.createdAt));
-      res.json(list);
+      const leaveIds = list
+        .map((doc) => {
+          const m = /\/(?:lsn|lcn)-([^/]+)\.pdf$/i.exec(String(doc.blobKey ?? ""));
+          return m?.[1] ?? "";
+        })
+        .filter(Boolean);
+      const leaveRows =
+        leaveIds.length > 0
+          ? await db.select().from(leaveRequests).where(inArray(leaveRequests.id, leaveIds))
+          : [];
+      const leaveById = new Map(leaveRows.map((row) => [row.id, row]));
+      res.json(
+        list.map((doc) => {
+          const m = /\/(?:lsn|lcn)-([^/]+)\.pdf$/i.exec(String(doc.blobKey ?? ""));
+          const leave = m?.[1] ? leaveById.get(m[1]) : undefined;
+          if (!leave) {
+            return {
+              ...doc,
+              leaveType: null,
+              leaveTypeLabel: null,
+              orderNo: null,
+              orderDate: null,
+            };
+          }
+          const cancelled = String(doc.blobKey ?? "").includes("/lcn-");
+          const orderNo = cancelled
+            ? String(leave.cancellationOrderNo ?? "").trim() || null
+            : String(leave.fileNo ?? "").trim() || null;
+          const orderDateRaw = cancelled
+            ? String(leave.cancellationOrderDate ?? "").trim()
+            : String(leave.orderDate ?? "").trim();
+          return {
+            ...doc,
+            leaveType: leave.leaveType,
+            leaveTypeLabel: leaveTypeDisplayName(leave.leaveType),
+            orderNo,
+            orderDate: orderDateRaw ? formatLeaveOrderDateDisplay(orderDateRaw) || orderDateRaw : null,
+          };
+        }),
+      );
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to fetch employee documents");
@@ -2378,7 +2450,7 @@ export function registerHrRoutes(app: Express) {
         if (!allowed) list = [];
       }
 
-      res.json(list);
+      res.json(await leaveRowsWithOfficerJoiningAck(list));
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to fetch leave requests");
@@ -2584,8 +2656,8 @@ export function registerHrRoutes(app: Express) {
       // CL: max 3 consecutive days; half-day only for single day
       if (leaveType === "CL") {
         const days = inclusiveCalendarDays(fromDate, toDate);
-        if (days > 3) return sendApiError(res, 400, "E_LVE_004", "CL max 3 consecutive days per application.");
-        if (halfDay && days !== 1) return sendApiError(res, 400, "LEAVE_HALF_DAY_SINGLE", "Half-day CL only for single-day applications.");
+        if (days > 3) return sendApiError(res, 400, "E_LVE_004", "Casual Leave maximum is 3 consecutive days per application.");
+        if (halfDay && days !== 1) return sendApiError(res, 400, "LEAVE_HALF_DAY_SINGLE", "Half-day Casual Leave is only for single-day applications.");
       }
 
       const cfg = await getMergedSystemConfig();
@@ -2740,7 +2812,7 @@ export function registerHrRoutes(app: Express) {
             400,
             "LEAVE_INSUFFICIENT_BALANCE",
             leaveType === "COMMUTED"
-              ? "Insufficient HPL balance for commuted leave (debits at 2× calendar days)."
+              ? "Insufficient Half Pay Leave balance for Commuted Leave (debits at 2× calendar days)."
               : "Insufficient leave balance for this leave type.",
           );
         }
@@ -2888,6 +2960,9 @@ export function registerHrRoutes(app: Express) {
         dvUser: null,
         approvedBy: null,
         appliedAt: applicationDateYmd,
+        createdAt: now(),
+        verifiedAt: null,
+        approvedAt: null,
         orderDate: null,
         workflowRevisionCount: 0,
         dvReturnRemarks: null,
@@ -3076,8 +3151,12 @@ export function registerHrRoutes(app: Express) {
         updates.workflowRevisionCount = Number(existing.workflowRevisionCount ?? 0) + 1;
         updates.dvUser = null;
         updates.approvedBy = null;
+        updates.verifiedAt = null;
       }
       // DV controlling officer remarks at Verify step
+      if (statusChange && newStatus === "Verified") {
+        updates.verifiedAt = now();
+      }
       if (statusChange && newStatus === "Verified" && body.controllingOfficerRemarks) {
         updates.controllingOfficerRemarks = String(body.controllingOfficerRemarks).trim();
       }
@@ -3088,6 +3167,7 @@ export function registerHrRoutes(app: Express) {
       if (statusChange && newStatus === "Approved") {
         updates.rejectionReasonCode = null;
         updates.rejectionRemarks = null;
+        updates.approvedAt = now();
         if (!String(existing.orderDate ?? "").trim()) {
           updates.orderDate = new Date().toISOString().slice(0, 10);
         }
@@ -4269,6 +4349,15 @@ export function registerHrRoutes(app: Express) {
       if (!lr.rejoiningDate) {
         return sendApiError(res, 400, "LEAVE_REJOIN_REQUIRED", "Employee must record rejoining date before acknowledgment.");
       }
+      const ackEmployeeId = String(req.user.employeeId ?? "").trim();
+      if (ackEmployeeId && ackEmployeeId === lr.employeeId) {
+        return sendApiError(
+          res,
+          403,
+          "LEAVE_JOINING_ACK_SELF",
+          "The applicant cannot acknowledge their own Joining Report. The Reporting Officer must acknowledge it.",
+        );
+      }
       const remarks =
         req.body?.remarks != null && String(req.body.remarks).trim() !== "" ? String(req.body.remarks).trim() : null;
       const ts = now();
@@ -4289,6 +4378,19 @@ export function registerHrRoutes(app: Express) {
           beforeValue: lr,
           afterValue: row,
         }).catch((e) => console.error("Audit log failed:", e));
+        try {
+          const { generateJoiningReportPdf } = await import("./hr-leave-joining-report-pdf");
+          const { buffer } = await generateJoiningReportPdf(id);
+          const blobKey = assertSafeUploadRelativeKey(`leaves/joining-reports/${id}.pdf`);
+          const store = getUploadBlobStore();
+          await store.put(blobKey, buffer, "application/pdf");
+          await db
+            .update(leaveRequests)
+            .set({ joiningReportPdfUrl: `/api/hr/leaves/${id}/joining-report` })
+            .where(eq(leaveRequests.id, id));
+        } catch (pdfErr) {
+          console.error("Joining Report refresh after acknowledgement failed:", pdfErr);
+        }
       }
       res.json(row);
     } catch (e) {

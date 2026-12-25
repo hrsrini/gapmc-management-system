@@ -247,7 +247,7 @@ export default function HrLeaveBalances() {
       if (!(ALL_LEAVE_TYPES as readonly string[]).includes(leaveType)) {
         toast({
           title: "Invalid leave type",
-          description: `Use a standard leave type (e.g. CL, RH, SPL_H). Got: ${row.leaveType}`,
+          description: `Use a standard leave type such as Casual Leave, Restricted Holiday, or Special Holiday. Got: ${row.leaveType}`,
           variant: "destructive",
         });
         return;
@@ -299,8 +299,8 @@ export default function HrLeaveBalances() {
           </CardTitle>
           <p className="text-sm text-muted-foreground">
             Configure go-live opening balance per leave type. When a row exists for an employee and type, approving a
-            leave debits from that balance (EL uses set-off bucket first when valid). Leave types match Leave
-            Application codes (CL, RH, SPL_H, …).
+            leave debits from that balance (Earned Leave uses the set-off bucket first when valid). Leave types match the
+            Leave Application categories.
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -352,7 +352,7 @@ export default function HrLeaveBalances() {
                         <SelectContent>
                           {ALL_LEAVE_TYPES.map((t) => (
                             <SelectItem key={t} value={t}>
-                              {t} — {LEAVE_TYPE_LABELS[t] ?? t}
+                              {LEAVE_TYPE_LABELS[t] ?? t}
                             </SelectItem>
                           ))}
                         </SelectContent>

@@ -5,11 +5,21 @@
  */
 import PDFDocument from "pdfkit";
 import { and, desc, eq, notInArray } from "drizzle-orm";
-import { formatLeaveOrderDateDisplay } from "@shared/hr-leave-display";
+import {
+  formatLeaveOrderDateDisplay,
+  formatLeaveStampIst,
+  formatLeaveStampLine,
+  GAPLMB_LEAVE_OFFICE_ADDRESS,
+  leaveBalanceDisplayLabel,
+  leaveTypeDisplayName,
+} from "@shared/hr-leave-display";
 import { db } from "./db";
 import { employees, leaveRequests, employeeLeaveBalances, yards, users } from "@shared/db-schema";
 import {
   resolveLeaveApplicationDateFromAudit,
+  resolveLeaveApprovedAt,
+  resolveLeaveEnteredAt,
+  resolveLeaveVerifiedAt,
   resolveLeaveVerifiedDateFromAudit,
 } from "./hr-leave-pdf-shared";
 
@@ -25,6 +35,12 @@ export const LEAVE_TYPE_LABELS: Record<string, string> = {
   EOL: "Extraordinary Leave",
   CCL: "Child Care Leave",
 };
+
+function stampDateAndTime(iso: string | null | undefined, fallbackDate?: string | null): string {
+  const stamp = formatLeaveStampIst(iso);
+  if (stamp) return `${stamp.date}    Time: ${stamp.time}`;
+  return fmtDate(fallbackDate);
+}
 
 const SHORT_FORM_TYPES = new Set(["CL", "RH", "SPL_H"]);
 
@@ -177,7 +193,7 @@ async function lastLeaveSummary(
     return true;
   });
   if (!last) return "N.A.";
-  const label = LEAVE_TYPE_LABELS[last.leaveType] ?? last.leaveType;
+  const label = leaveTypeDisplayName(last.leaveType);
   // Period display uses calendar days (not HPL 2× debit / zero-debit types like PL/EOL).
   const daysNum = inclusiveCalendarDays(last.fromDate, last.toDate);
   const singleDay = last.fromDate === last.toDate || daysNum === 1;
@@ -196,11 +212,14 @@ async function balanceHint(employeeId: string, leaveType: string): Promise<strin
     .limit(1);
   if (!bal) return "Balance on record: N/A";
   const days = Number(bal.balanceDays ?? 0);
+  const balanceName = leaveBalanceDisplayLabel(leaveType);
   if (leaveType === "EL" && Number(bal.setOffDays ?? 0) > 0) {
-    return `EL balance: ${days} day(s) (+ set-off ${Number(bal.setOffDays)} day(s))`;
+    return `${balanceName} balance: ${days} day(s) (+ set-off ${Number(bal.setOffDays)} day(s))`;
   }
-  if (leaveType === "COMMUTED") return `HPL balance: ${days} day(s) (Commuted debits at 2× calendar days)`;
-  return `${balType} balance: ${days} day(s)`;
+  if (leaveType === "COMMUTED") {
+    return `${balanceName} balance: ${days} day(s) (Commuted Leave debits at 2× calendar days)`;
+  }
+  return `${balanceName} balance: ${days} day(s)`;
 }
 
 /** Two-column Form-1 row matching specimen (no. + label | value). */
@@ -291,6 +310,9 @@ function renderForm1(
     revisedFromLeaveId: string | null;
     halfDay: string | null;
     applicationDate: string;
+    enteredAt: string;
+    verifiedAt: string;
+    approvedAt: string;
   },
 ): void {
   drawBoardHeader(doc);
@@ -406,7 +428,7 @@ function renderForm1(
   } else if (ctx.leaveType === "COMMUTED") {
     form1FullWidth(
       doc,
-      "• Commuted Leave — medical certificate / grounds enclosed when leave exceeds 3 days; HPL debited at 2× days on approval.",
+      "• Commuted Leave — medical certificate / grounds enclosed when leave exceeds 3 days; Half Pay Leave debited at 2× days on approval.",
       { size: 8 },
     );
   } else if (ctx.leaveType === "CCL") {
@@ -419,7 +441,7 @@ function renderForm1(
   doc.font("Helvetica").fontSize(9).text("_______________________________", { align: "right" });
   doc.text("(SIGNATURE WITH DATE)", { align: "right" });
   doc.text(ctx.empName, { align: "right" });
-  doc.text(`Date: ${fmtDate(ctx.applicationDate)}`, { align: "right" });
+  doc.text(formatLeaveStampLine(ctx.enteredAt, ctx.applicationDate), { align: "right" });
 
   doc.moveDown(1);
   const ruleY2 = doc.y;
@@ -449,9 +471,15 @@ function renderForm1(
   if (ctx.controllingOfficerDesignation) {
     doc.text(ctx.controllingOfficerDesignation, { align: "right" });
   }
-  if (ctx.verifyingOfficerDate) {
-    doc.text(`Date: ${fmtDate(ctx.verifyingOfficerDate)}`, { align: "right" });
+  if (ctx.verifiedAt || ctx.verifyingOfficerDate) {
+    doc.text(formatLeaveStampLine(ctx.verifiedAt, ctx.verifyingOfficerDate), { align: "right" });
   }
+  doc.moveDown(0.8);
+  doc.font("Helvetica").fontSize(8).fillColor("#333333");
+  doc.text(`Entered: ${stampDateAndTime(ctx.enteredAt, ctx.applicationDate)}`, { align: "left" });
+  doc.text(`Verified: ${ctx.verifiedAt ? stampDateAndTime(ctx.verifiedAt) : "—"}`, { align: "left" });
+  doc.text(`Approved: ${ctx.approvedAt ? stampDateAndTime(ctx.approvedAt) : "—"}`, { align: "left" });
+  doc.fillColor("#000000");
 }
 
 function renderShortForm(
@@ -472,6 +500,9 @@ function renderShortForm(
     addressDuringLeave: string;
     leaveHq: string;
     applicationDate: string;
+    enteredAt: string;
+    verifiedAt: string;
+    approvedAt: string;
   },
 ): void {
   drawBoardHeader(doc);
@@ -492,7 +523,7 @@ function renderShortForm(
   doc.text("To,");
   doc.text("The Secretary,");
   doc.text("Goa Agricultural Produce & Livestock Marketing Board,");
-  doc.text("Panaji — Goa.");
+  doc.text(`${GAPLMB_LEAVE_OFFICE_ADDRESS}.`);
   doc.moveDown(0.6);
 
   doc.font("Helvetica-Bold").text(
@@ -562,7 +593,11 @@ function renderShortForm(
   doc.text(`(${ctx.empName})`);
   doc.text(ctx.designation);
   doc.moveDown(0.3);
-  doc.fontSize(8).fillColor("#555555").text(`Date: ${fmtDate(ctx.applicationDate)}`, { align: "left" });
+  doc.fontSize(8).fillColor("#555555").text(formatLeaveStampLine(ctx.enteredAt, ctx.applicationDate), { align: "left" });
+  doc.moveDown(0.4);
+  doc.text(`Entered: ${stampDateAndTime(ctx.enteredAt, ctx.applicationDate)}`, { align: "left" });
+  doc.text(`Verified: ${ctx.verifiedAt ? stampDateAndTime(ctx.verifiedAt) : "—"}`, { align: "left" });
+  doc.text(`Approved: ${ctx.approvedAt ? stampDateAndTime(ctx.approvedAt) : "—"}`, { align: "left" });
   doc.fillColor("#000000");
 }
 
@@ -595,7 +630,7 @@ export async function generateLeaveApplicationPdf(
   }
 
   const leaveType = String(lr.leaveType).trim().toUpperCase();
-  const leaveTypeLabel = LEAVE_TYPE_LABELS[leaveType] ?? leaveType;
+  const leaveTypeLabel = leaveTypeDisplayName(leaveType);
   const empName = empDisplayName(emp);
   let primaryLocationName: string | null = null;
   let yardIsHo = false;
@@ -650,6 +685,9 @@ export async function generateLeaveApplicationPdf(
     leaveType,
   });
   const verifyingOfficerDate = (await resolveLeaveVerifiedDateFromAudit(leaveRequestId)) || "";
+  const enteredAt = await resolveLeaveEnteredAt(leaveRequestId, lr.createdAt);
+  const verifiedAt = await resolveLeaveVerifiedAt(leaveRequestId, lr.verifiedAt);
+  const approvedAt = await resolveLeaveApprovedAt(leaveRequestId, lr.approvedAt);
 
   if (layout === "short") {
     renderShortForm(doc, {
@@ -668,6 +706,9 @@ export async function generateLeaveApplicationPdf(
       addressDuringLeave: lr.addressDuringLeave ?? "",
       leaveHq: lr.leaveHq ?? "",
       applicationDate,
+      enteredAt,
+      verifiedAt,
+      approvedAt,
     });
   } else {
     renderForm1(doc, {
@@ -708,6 +749,9 @@ export async function generateLeaveApplicationPdf(
       revisedFromLeaveId: lr.revisedFromLeaveId ?? null,
       halfDay: lr.halfDay ?? null,
       applicationDate,
+      enteredAt,
+      verifiedAt,
+      approvedAt,
     });
   }
 

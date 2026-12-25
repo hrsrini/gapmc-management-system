@@ -37,7 +37,7 @@ import { Calendar, AlertCircle, CheckCircle, XCircle, ShieldCheck, SendHorizonta
 import { REJECTION_REASON_CODES, MIN_WORKFLOW_REMARKS_LENGTH } from "@shared/workflow-rejection";
 import { localCalendarYmd } from "@shared/premises-allocation";
 import { normalizeIsoCalendarYmd } from "@shared/iso-calendar-ymd";
-import { formatYmdToDisplay } from "@/lib/dateFormat";
+import { formatDisplayDateTime, formatYmdToDisplay } from "@/lib/dateFormat";
 import {
   buildDefaultSanctionCopyTo,
   classifyLeaveYardKind,
@@ -129,6 +129,9 @@ interface LeaveRequest {
   joiningReportAckRemarks?: string | null;
   /** ISO timestamp when leave was submitted — used as READ date on sanction order. */
   appliedAt?: string | null;
+  createdAt?: string | null;
+  verifiedAt?: string | null;
+  approvedAt?: string | null;
   /** YYYY-MM-DD fixed at DA approval — sanction order date (stable on re-download). */
   orderDate?: string | null;
   /** Balance after debit frozen at DA approval (Sanction Order certificate). */
@@ -1313,6 +1316,15 @@ export default function LeaveRequests() {
               {r.joiningReportAckAt ? " · Joining report acknowledged" : ""}
             </span>
           ) : null}
+          {r.createdAt ? (
+            <span className="text-xs text-muted-foreground">Entered: {formatDisplayDateTime(r.createdAt)}</span>
+          ) : null}
+          {r.verifiedAt ? (
+            <span className="text-xs text-muted-foreground">Verified: {formatDisplayDateTime(r.verifiedAt)}</span>
+          ) : null}
+          {r.approvedAt ? (
+            <span className="text-xs text-muted-foreground">Approved: {formatDisplayDateTime(r.approvedAt)}</span>
+          ) : null}
           {r.revisedFromLeaveId ? (
             <span className="text-xs text-muted-foreground">Revision of prior sanction</span>
           ) : null}
@@ -1556,6 +1568,7 @@ export default function LeaveRequests() {
               )}
               {r.rejoiningDate &&
                 !r.joiningReportAckAt &&
+                r.employeeId !== (user?.employeeId ?? "") &&
                 (roles.includes("DV") || roles.includes("DA") || roles.includes("ADMIN")) && (
                   <Button
                     size="sm"
@@ -1848,14 +1861,14 @@ export default function LeaveRequests() {
                 <SelectContent>
                   {leaveTypesForEmployee.map((t) => (
                     <SelectItem key={t} value={t}>
-                      {t} — {LEAVE_TYPE_LABELS[t] ?? t}
+                      {LEAVE_TYPE_LABELS[t] ?? t}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground pt-1">
                 <span>
-                  Balance{newLeaveType.trim().toUpperCase() === "COMMUTED" ? " (HPL)" : ""}:{" "}
+                  Balance{newLeaveType.trim().toUpperCase() === "COMMUTED" ? " (Half Pay Leave)" : ""}:{" "}
                   <span className="font-medium text-foreground">
                     {selectedBalance ? `${Number(selectedBalance.balanceDays ?? 0)} days` : "N/A"}
                   </span>
@@ -1872,7 +1885,7 @@ export default function LeaveRequests() {
                 )}
               </div>
               {newLeaveType.trim().toUpperCase() === "COMMUTED" && (
-                <p className="text-xs text-muted-foreground">Commuted leave debits HPL balance at 2× calendar days.</p>
+                <p className="text-xs text-muted-foreground">Commuted Leave debits the Half Pay Leave balance at 2× calendar days.</p>
               )}
             </div>
             {newLeaveType.trim().toUpperCase() === "RH" ? (
@@ -1891,7 +1904,7 @@ export default function LeaveRequests() {
                   }}
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="Select RH date from holiday list" />
+                    <SelectValue placeholder="Select Restricted Holiday date from holiday list" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__none__">Select date…</SelectItem>

@@ -129,6 +129,10 @@ interface EmployeeDocument {
   status: string;
   uploadedBy?: string | null;
   createdAt: string;
+  leaveType?: string | null;
+  leaveTypeLabel?: string | null;
+  orderNo?: string | null;
+  orderDate?: string | null;
 }
 
 function employeeDocumentDownloadPath(employeeId: string, docId: string): string {
@@ -416,18 +420,25 @@ export default function HrEmployeeDetail() {
     return docsForEmployee.map((d) => {
       const downloadUrl = employeeDocumentDownloadPath(id, d.id);
       const isOrderCopy = String(d.docType ?? "").trim() === "OrderCopy";
+      const isLeaveOrder = String(d.docType ?? "")
+        .trim()
+        .toLowerCase()
+        .startsWith("leave ");
       return {
         id: d.id,
         docType: d.docType,
-        source: isOrderCopy ? "Posting update" : "—",
+        leaveTypeLabel: d.leaveTypeLabel || "—",
+        orderNo: d.orderNo || "—",
+        orderDate: d.orderDate || "—",
+        source: isOrderCopy ? "Posting update" : isLeaveOrder ? "Leave sanction" : "—",
         fileName: d.fileName,
         sizeBytes: d.sizeBytes,
         createdAt: d.createdAt,
         _file: (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-0.5 min-w-[280px]">
             <button
               type="button"
-              className="text-primary underline truncate max-w-[260px] text-left hover:opacity-90"
+              className="text-primary underline whitespace-normal break-words text-left hover:opacity-90"
               onClick={() => loadDocPreview(d, id)}
             >
               {d.fileName}
@@ -979,14 +990,17 @@ export default function HrEmployeeDetail() {
               ) : (
                 <ClientDataGrid
                   columns={[
-                    { key: "docType", header: "Type" },
+                    { key: "docType", header: "Document" },
+                    { key: "leaveTypeLabel", header: "Leave Type" },
+                    { key: "orderNo", header: "Order No." },
+                    { key: "orderDate", header: "Order Date" },
                     { key: "source", header: "Source" },
                     { key: "_file", header: "File", sortField: "fileName" },
                     { key: "createdAt", header: "Uploaded", sortField: "createdAt" },
                     { key: "_actions", header: "Actions" },
                   ]}
                   sourceRows={documentRows}
-                  searchKeys={["docType", "source", "fileName", "createdAt"]}
+                  searchKeys={["docType", "leaveTypeLabel", "orderNo", "orderDate", "source", "fileName", "createdAt"]}
                   searchPlaceholder="Search documents…"
                   defaultSortKey="createdAt"
                   defaultSortDir="desc"

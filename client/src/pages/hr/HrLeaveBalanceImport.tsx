@@ -52,16 +52,16 @@ EMP-0010,Sample Employee,CL,8,0,
 EMP-0011,Another Employee,RH,2,,`;
 
 const LEAVE_TYPE_CODES = [
-  "EL — Earned Leave",
-  "HPL — Half Pay Leave",
-  "COMMUTED — Commuted Leave",
-  "CL — Casual Leave",
-  "RH — Restricted Holiday",
-  "SPL_H — Special Holiday",
-  "ML — Maternity Leave",
-  "PL — Paternity Leave",
-  "EOL — Extraordinary Leave",
-  "CCL — Child Care Leave",
+  "Earned Leave",
+  "Half Pay Leave",
+  "Commuted Leave",
+  "Casual Leave",
+  "Restricted Holiday",
+  "Special Holiday",
+  "Maternity Leave",
+  "Paternity Leave",
+  "Extraordinary Leave",
+  "Child Care Leave",
 ] as const;
 
 type ImportResult = {
@@ -300,14 +300,10 @@ export default function HrLeaveBalanceImport() {
             </div>
 
             <div>
-              <h3 className="font-medium mb-2">Allowed leaveType codes</h3>
+              <h3 className="font-medium mb-2">Allowed leave types</h3>
               <ul className="grid gap-1 sm:grid-cols-2 text-muted-foreground">
                 {LEAVE_TYPE_CODES.map((c) => (
-                  <li key={c}>
-                    <code className="text-xs bg-muted px-1 rounded text-foreground">{c.split(" — ")[0]}</code>
-                    {" — "}
-                    {c.split(" — ")[1]}
-                  </li>
+                  <li key={c}>{c}</li>
                 ))}
               </ul>
             </div>
