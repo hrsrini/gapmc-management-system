@@ -20,6 +20,7 @@ import {
   rentRevisionLines,
   traderLicences,
   vacationEvictionEvents,
+  yards,
 } from "@shared/db-schema";
 import { assertLmLicenceAllowsOperation, LmLicenceGuardError } from "@shared/lm-licence-guard";
 import { entityHasActiveMapping } from "./entity-location-mappings";
@@ -39,6 +40,7 @@ import {
   splitDepositByArea,
 } from "@shared/premises-agreement";
 import { inferAgreementTypeFromDates } from "@shared/premises-allocation";
+import { renewalNoticePeriod } from "@shared/renewal-notice";
 import {
   assertPremisesFreeForDraftAllotment,
   isPremisesAllocatable,
@@ -153,7 +155,15 @@ export async function getAgreementDetail(id: string) {
   const [agr] = await db.select().from(premisesAgreements).where(eq(premisesAgreements.id, id)).limit(1);
   if (!agr) return null;
   const list = await listPremisesAgreements({});
-  return list.find((x) => x.id === id) ?? { ...agr, premises: [], premisesCount: 0, totalMonthlyRent: 0 };
+  const detail = list.find((x) => x.id === id) ?? { ...agr, premises: [], premisesCount: 0, totalMonthlyRent: 0 };
+  const [yard] = await db.select().from(yards).where(eq(yards.id, agr.yardId)).limit(1);
+  return {
+    ...detail,
+    locationName: yard?.name ?? "",
+    locationCode: yard?.code ?? "",
+    locationAddress: yard?.address ?? "",
+    locationPartyName: yard?.partyName ?? "",
+  };
 }
 
 /** Resolve New Premises Allocation agreement from a legacy asset/entity allotment bridge id. */
@@ -785,7 +795,13 @@ export async function createRenewalNotice(args: {
     noticeNo,
     versionNo,
     noticeDate,
-    lastDateToRenew: args.lastDateToRenew ?? detail.toDate,
+    lastDateToRenew:
+      args.lastDateToRenew ??
+      (renewalNoticePeriod({
+        agreementToDate: detail.toDate,
+        tenureMonths: detail.renewalTenureMonths,
+      }).executeByDate ||
+        detail.toDate),
     generatedBy: args.generatedBy ?? null,
     generatedAt: nowIso(),
     isReprint: Boolean(args.isReprint) || versionNo > 1,

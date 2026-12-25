@@ -374,7 +374,16 @@ export function registerPremisesAgreementRoutes(app: Express) {
       if (!notice) return sendApiError(res, 404, "NOT_FOUND", "Notice not found");
       const agr = await getAgreementDetail(notice.agreementId);
       if (!agr) return sendApiError(res, 404, "NOT_FOUND", "Agreement not found");
-      const pdf = await buildRenewalNoticePdf({ notice, agreement: agr });
+      const pdf = await buildRenewalNoticePdf({
+        notice,
+        agreement: agr,
+        location: {
+          name: agr.locationName,
+          code: agr.locationCode,
+          address: agr.locationAddress,
+          partyName: agr.locationPartyName,
+        },
+      });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader("Content-Disposition", `inline; filename="${notice.noticeNo}.pdf"`);
       res.send(pdf);
