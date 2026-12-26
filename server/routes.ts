@@ -11,6 +11,7 @@ import { registerReceiptCancellationRoutes } from "./routes-receipt-cancellation
 import { registerManualReceiptRoutes } from "./routes-manual-receipts";
 import { registerHrRoutes } from "./routes-hr";
 import { registerTradersAssetsRoutes } from "./routes-traders-assets";
+import { registerTraderNoticeRoutes } from "./routes-trader-notices";
 import { registerRentIomsRoutes } from "./routes-rent-ioms";
 import { registerMarketIomsRoutes } from "./routes-market-ioms";
 import { registerTraderTransactionReportRoutes } from "./routes-trader-transaction-report";
@@ -478,6 +479,7 @@ export async function registerRoutes(
 
   // IOMS M-02: Trader & Asset ID Management
   registerTradersAssetsRoutes(app);
+  registerTraderNoticeRoutes(app);
 
   // IOMS M-03: Rent / GST Tax Invoice (rent_invoices, ledger, credit_notes; does not touch gapmc.invoices)
   registerRentIomsRoutes(app);

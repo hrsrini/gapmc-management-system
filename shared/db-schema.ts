@@ -2997,3 +2997,67 @@ export const accountingReversals = gapmc.table("accounting_reversal", {
   postedBy: text("posted_by").notNull(),
 });
 
+/** M-02 trader licence Renewal Notice / Late Renewal Notice Word templates. */
+export const traderNoticeTemplates = gapmc.table("trader_notice_templates", {
+  id: text("id").primaryKey(),
+  noticeType: text("notice_type").notNull(),
+  version: integer("version").notNull(),
+  fileName: text("file_name").notNull(),
+  blobKey: text("blob_key").notNull(),
+  placeholdersJson: text("placeholders_json").notNull(),
+  mappingJson: text("mapping_json").notNull(),
+  status: text("status").notNull(),
+  uploadedBy: text("uploaded_by"),
+  uploadedAt: text("uploaded_at").notNull(),
+  activatedBy: text("activated_by"),
+  activatedAt: text("activated_at"),
+});
+
+export const traderNoticeBatches = gapmc.table("trader_notice_batches", {
+  id: text("id").primaryKey(),
+  noticeType: text("notice_type").notNull(),
+  currentMarketYear: text("current_market_year").notNull(),
+  renewalMarketYear: text("renewal_market_year").notNull(),
+  noticeDate: text("notice_date").notNull(),
+  startDate: text("start_date"),
+  lastDate: text("last_date"),
+  duesUpto: text("dues_upto"),
+  lateMonth: text("late_month"),
+  lateFeeDate1: text("late_fee_date_1"),
+  lateFeeDate2: text("late_fee_date_2"),
+  lateEndDate: text("late_end_date"),
+  noticeYear: text("notice_year"),
+  locationId: text("location_id"),
+  statusFilter: text("status_filter").notNull(),
+  outsideSchedule: boolean("outside_schedule").notNull().default(false),
+  createdBy: text("created_by"),
+  createdAt: text("created_at").notNull(),
+  successCount: integer("success_count").notNull().default(0),
+  failCount: integer("fail_count").notNull().default(0),
+  skippedCount: integer("skipped_count").notNull().default(0),
+});
+
+export const traderNotices = gapmc.table("trader_notices", {
+  id: text("id").primaryKey(),
+  batchId: text("batch_id").notNull(),
+  licenceId: text("licence_id").notNull(),
+  traderName: text("trader_name").notNull(),
+  firmName: text("firm_name"),
+  licenceNo: text("licence_no"),
+  locationName: text("location_name"),
+  noticeType: text("notice_type").notNull(),
+  renewalMarketYear: text("renewal_market_year").notNull(),
+  templateId: text("template_id"),
+  templateVersion: integer("template_version"),
+  status: text("status").notNull(),
+  failureReason: text("failure_reason"),
+  warningText: text("warning_text"),
+  pdfBlobKey: text("pdf_blob_key"),
+  fileName: text("file_name"),
+  generatedAt: text("generated_at").notNull(),
+  generatedBy: text("generated_by"),
+  regeneratedAt: text("regenerated_at"),
+  regeneratedBy: text("regenerated_by"),
+});
+
+

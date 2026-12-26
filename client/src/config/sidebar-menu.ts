@@ -96,6 +96,8 @@ export const SIDEBAR_MENU_GROUPS: SidebarMenuGroup[] = [
     items: [
       { title: "Agreements", icon: FileSignature, href: "/traders/agreements", menuKey: "m02_agreements", requirePermission: { module: "M-02", action: "Read" } },
       { title: "Licences (IOMS M-02)", icon: FileCheck, href: "/traders/licences", menuKey: "m02_licences", requirePermission: { module: "M-02", action: "Read" } },
+      { title: "Licence Renewal Notices", icon: FileText, href: "/traders/notices", menuKey: "m02_trader_notices", requirePermission: { module: "M-02", action: "Read" } },
+      { title: "Notice Templates", icon: FileText, href: "/traders/notice-templates", menuKey: "m02_trader_notice_templates", requirePermission: { module: "M-02", action: "Update" } },
       { title: "Functionary registrations (BM)", icon: FileCheck, href: "/traders/functionaries", menuKey: "m02_functionaries", requirePermission: { module: "M-02", action: "Read" } },
       { title: "Entities (Track B)", icon: Building2, href: "/traders/entities", menuKey: "m02_entities", requirePermission: { module: "M-02", action: "Read" } },
       { title: "Unified entities", icon: Building2, href: "/traders/unified-entities", menuKey: "m02_unified_entities", requirePermission: { module: "M-02", action: "Read" } },

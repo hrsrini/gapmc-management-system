@@ -537,6 +537,8 @@ export function getModuleForPath(path: string): string | null {
     return "M-05";
   if (
     path.startsWith("/api/ioms/traders") ||
+    path.startsWith("/api/ioms/trader-notices") ||
+    path.startsWith("/api/ioms/trader-notice-templates") ||
     path.startsWith("/api/ioms/assets") ||
     path.startsWith("/api/ioms/premises-register") ||
     path.startsWith("/api/ioms/premises-security-deposits") ||

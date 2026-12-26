@@ -79,6 +79,9 @@ import FunctionaryRegistrations from "@/pages/traders/FunctionaryRegistrations";
 import TraderLicences from "@/pages/traders/TraderLicences";
 import TraderLicenceForm from "@/pages/traders/TraderLicenceForm";
 import TraderLicenceDetail from "@/pages/traders/TraderLicenceDetail";
+import TraderNotices from "@/pages/traders/TraderNotices";
+import TraderNoticeHistory from "@/pages/traders/TraderNoticeHistory";
+import TraderNoticeTemplates from "@/pages/traders/TraderNoticeTemplates";
 import TraderBlockingLog from "@/pages/traders/TraderBlockingLog";
 import PremisesRegister from "@/pages/assets/PremisesRegister";
 import PremisesMasterReport from "@/pages/assets/PremisesMasterReport";
@@ -696,6 +699,27 @@ function Router() {
       </Route>
       <Route path="/traders/licences">
         <ProtectedRoute><TraderLicences /></ProtectedRoute>
+      </Route>
+      <Route path="/traders/notices/history">
+        <ProtectedRoute>
+          <RequirePermission module="M-02" action="Read">
+            <TraderNoticeHistory />
+          </RequirePermission>
+        </ProtectedRoute>
+      </Route>
+      <Route path="/traders/notices">
+        <ProtectedRoute>
+          <RequirePermission module="M-02" action="Read">
+            <TraderNotices />
+          </RequirePermission>
+        </ProtectedRoute>
+      </Route>
+      <Route path="/traders/notice-templates">
+        <ProtectedRoute>
+          <AdminRoute>
+            <TraderNoticeTemplates />
+          </AdminRoute>
+        </ProtectedRoute>
       </Route>
       <Route path="/traders/entities/:id">
         <ProtectedRoute><RequirePermission module="M-02" action="Read"><EntityDetail /></RequirePermission></ProtectedRoute>
