@@ -198,30 +198,8 @@ export async function validateMarketTransactionWizard(
     }
     try {
       const lmOpts = caseType === "B" && expired ? { allowExpiredHolder: true } : undefined;
-      const lineIds = Array.from(
-        new Set(
-          (input.commodities ?? [])
-            .map((c) => String(c.commodityId ?? "").trim())
-            .filter(Boolean),
-        ),
-      );
-      if (lineIds.length === 0) {
-        assertLmLicenceAllowsOperation(licRow.licence, undefined, lmOpts);
-      } else {
-        const names =
-          lineIds.length > 0
-            ? await db
-                .select({ id: commodities.id, name: commodities.name })
-                .from(commodities)
-                .where(inArray(commodities.id, lineIds))
-            : [];
-        const nameById = Object.fromEntries(names.map((n) => [n.id, String(n.name ?? "").trim()]));
-        for (const cid of lineIds) {
-          const name = nameById[cid];
-          if (name) assertLmLicenceAllowsOperation(licRow.licence, name, lmOpts);
-          else assertLmLicenceAllowsOperation(licRow.licence, undefined, lmOpts);
-        }
-      }
+      // Any commodity may be transacted; the licence's registered commodities are shown for information only.
+      assertLmLicenceAllowsOperation(licRow.licence, undefined, lmOpts);
     } catch (e) {
       if (e instanceof LmLicenceGuardError) {
         return { ok: false, code: e.code, message: e.message };

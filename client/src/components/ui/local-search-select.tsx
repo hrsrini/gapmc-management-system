@@ -35,8 +35,19 @@ export type LocalSearchSelectProps = {
   /** Allow confirming typed text as a new value (not in options). */
   allowCustom?: boolean
   customLabel?: (query: string) => string
+  /** Match every typed word as text in the label/keywords, instead of cmdk's fuzzy match (which also scans the value). */
+  wordMatch?: boolean
   id?: string
   required?: boolean
+}
+
+/** cmdk filter for `wordMatch`; `keywords` is [label, extra keywords]. Labels starting with the query rank first. */
+export function wordMatchFilter(_value: string, search: string, keywords?: string[]): number {
+  if (!keywords?.length) return 1 // clear / custom entries
+  const text = keywords.join(" ").toLowerCase()
+  const query = search.trim().toLowerCase()
+  if (!query.split(/\s+/).every((word) => text.includes(word))) return 0
+  return keywords[0].toLowerCase().startsWith(query) ? 1 : 0.5
 }
 
 /** Search-as-you-type dropdown over a local options list (same UX as Employee search). */
@@ -54,6 +65,7 @@ export function LocalSearchSelect({
   clearLabel = "Clear selection",
   allowCustom = false,
   customLabel = (q) => `Use “${q}”`,
+  wordMatch = false,
   id,
   required,
 }: LocalSearchSelectProps) {
@@ -99,7 +111,7 @@ export function LocalSearchSelect({
         </button>
       </PopoverTrigger>
       <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
-        <Command>
+        <Command filter={wordMatch ? wordMatchFilter : undefined}>
           <CommandInput
             placeholder={searchPlaceholder}
             value={search}
@@ -136,6 +148,7 @@ export function LocalSearchSelect({
                 <CommandItem
                   key={opt.value}
                   value={`${opt.label} ${opt.keywords ?? ""} ${opt.value}`}
+                  keywords={wordMatch ? [opt.label, opt.keywords ?? ""] : undefined}
                   onSelect={() => {
                     onValueChange(opt.value)
                     setOpen(false)

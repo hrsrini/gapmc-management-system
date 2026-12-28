@@ -553,6 +553,10 @@ export default function MarketTransactionWizard() {
     const others = commodities.filter((c) => !permittedSet.has(c.name.trim().toLowerCase()));
     return [...permitted, ...others];
   }, [commodities, registeredCommodityNames]);
+  const commodityOptions = useMemo(
+    () => sortedCommodities.map((c) => ({ value: c.id, label: c.name })),
+    [sortedCommodities],
+  );
 
   const advanceLicenceValid =
     String(advancePayerLicence?.status ?? "").trim().toLowerCase() === "active";
@@ -1352,14 +1356,15 @@ export default function MarketTransactionWizard() {
                 <div key={line.key} className="grid gap-3 sm:grid-cols-6 border rounded-md p-3">
                   <div className="space-y-1 sm:col-span-2">
                     <Label>Commodity {idx + 1}</Label>
-                    <Select value={line.commodityId || undefined} onValueChange={(v) => onCommodityPick(line.key, v)}>
-                      <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                      <SelectContent>
-                        {sortedCommodities.map((c) => (
-                          <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <LocalSearchSelect
+                      wordMatch
+                      value={line.commodityId}
+                      onValueChange={(v) => onCommodityPick(line.key, v)}
+                      options={commodityOptions}
+                      placeholder="Search commodity…"
+                      searchPlaceholder="Type commodity name…"
+                      emptyMessage="No matching commodity."
+                    />
                   </div>
                 <div className="space-y-1">
                   <Label>Qty</Label>
