@@ -104,11 +104,12 @@ function buildPayload(args: {
     vehicleNumber: args.vehicleNumber.trim() || null,
     vehicleMake: args.vehicleMake.trim() || null,
     vehicleCapacityKg: args.vehicleCapacityKg.trim() ? Number(args.vehicleCapacityKg) : null,
-    traderLicenceId: args.traderLicenceId.trim() || null,
-    traderManualName: args.traderManualName.trim() || null,
-    traderManualContact: args.traderManualContact.trim() || null,
-    traderManualAddress: args.traderManualAddress.trim() || null,
-    receiverTraderLicenceId: args.receiverTraderLicenceId.trim() || null,
+    // Only send traders the case asks for; a pick left over from another case must not be saved.
+    traderLicenceId: (meta.requiresTraderLicence && args.traderLicenceId.trim()) || null,
+    traderManualName: (meta.requiresManualTrader && args.traderManualName.trim()) || null,
+    traderManualContact: (meta.requiresManualTrader && args.traderManualContact.trim()) || null,
+    traderManualAddress: (meta.requiresManualTrader && args.traderManualAddress.trim()) || null,
+    receiverTraderLicenceId: (meta.requiresReceiverTrader && args.receiverTraderLicenceId.trim()) || null,
     feePayer: (args.feePayer as MarketTransactionWizardInput["feePayer"]) || null,
     sellerType: (args.sellerType as MarketTransactionWizardInput["sellerType"]) || null,
     farmerType: (args.farmerType as MarketTransactionWizardInput["farmerType"]) || null,
@@ -485,7 +486,7 @@ export default function MarketTransactionWizard() {
   const advancePayerLicenceId = useMemo(() => {
     if (meta.usesSecurityDeposit) return "";
     if (caseType === "D" && feePayer === "Receiver") return receiverTraderLicenceId.trim();
-    if (meta.requiresTraderLicence || traderLicenceId.trim()) return traderLicenceId.trim();
+    if (meta.requiresTraderLicence) return traderLicenceId.trim();
     return "";
   }, [
     meta.usesSecurityDeposit,
@@ -515,10 +516,10 @@ export default function MarketTransactionWizard() {
 
   /** Selected licence for displaying License Details & Permitted Commodities on Step 3. */
   const selectedLicenceIdForCommodities = useMemo(() => {
-    if (traderLicenceId.trim()) return traderLicenceId.trim();
+    if (meta.requiresTraderLicence && traderLicenceId.trim()) return traderLicenceId.trim();
     if (caseType === "D" && receiverTraderLicenceId.trim()) return receiverTraderLicenceId.trim();
     return "";
-  }, [traderLicenceId, caseType, receiverTraderLicenceId]);
+  }, [meta.requiresTraderLicence, traderLicenceId, caseType, receiverTraderLicenceId]);
 
   const { data: selectedLicenceDetail } = useQuery<{
     id: string;
@@ -903,7 +904,14 @@ export default function MarketTransactionWizard() {
               <Card
                 key={id}
                 className={`cursor-pointer transition-colors ${selected ? "border-primary ring-1 ring-primary" : "hover:border-muted-foreground/40"}`}
-                onClick={() => setCaseType(id)}
+                onClick={() => {
+                  // Case B lists Expired licences, the others Active: a pick from one is invalid in the other.
+                  if ((id === "B") !== (caseType === "B")) {
+                    if (!traderLockedFromLicencePage) setTraderLicenceId("");
+                    setReceiverTraderLicenceId("");
+                  }
+                  setCaseType(id);
+                }}
               >
                 <CardHeader className="pb-2">
                   <CardTitle className="text-base flex items-center gap-2">
@@ -1085,14 +1093,15 @@ export default function MarketTransactionWizard() {
                   <>
                     <TraderLicenceSearchSelect
                       allYards
+                      searchBy="licenceNoOrName"
                       status={licenceStatusFilter}
                       value={traderLicenceId}
                       onValueChange={setTraderLicenceId}
-                      placeholder="Search trader licence…"
+                      placeholder="Search by trader name or license number…"
                       searchPlaceholder={
                         caseType === "B"
-                          ? "Type license number (Expired only)…"
-                          : "Type license number (Active only)…"
+                          ? "Type trader name or license number (Expired only)…"
+                          : "Type trader name or license number (Active only)…"
                       }
                     />
                     <p className="text-xs text-muted-foreground">
@@ -1120,12 +1129,13 @@ export default function MarketTransactionWizard() {
                 <div className="space-y-1 sm:col-span-2">
                   <TraderLicenceSearchSelect
                     allYards
+                    searchBy="licenceNoOrName"
                     status={licenceStatusFilter}
                     excludeId={traderLicenceId || undefined}
                     value={receiverTraderLicenceId}
                     onValueChange={setReceiverTraderLicenceId}
-                    placeholder="Search receiver trader…"
-                    searchPlaceholder="Type license number…"
+                    placeholder="Search receiver by trader name or license number…"
+                    searchPlaceholder="Type trader name or license number…"
                   />
                 </div>
                 <div className="space-y-1 sm:col-span-2">

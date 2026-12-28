@@ -55,7 +55,7 @@ import {
 } from "./workflow";
 import { describeStorageFailure, sendApiError } from "./api-errors";
 import { disablePortalAccessForUnifiedEntity } from "./routes-portal";
-import { parseReportPaging, parseReportSort, reportSearchPattern } from "./report-paging";
+import { parseReportPaging, parseReportSort, reportSearchPattern, traderSearchPatterns } from "./report-paging";
 import { orderLicenceReport, LICENCE_REPORT_SORT_ALLOW } from "./report-order";
 import { applyM03ReceiptToRentDepositLedgerWhenSettled, maybeMarkM03InvoicePaidFromSettledReceipts } from "./receipt-deposit-service";
 import { initialDepositStatusForPaymentMode } from "@shared/receipt-deposit";
@@ -2503,8 +2503,19 @@ export function registerTradersAssetsRoutes(app: Express) {
           .replace(/[_-]/g, "");
         const all = [...conditions];
         if (pattern) {
-          // Radio: licenceNo | name (firm/contact) | mobile — default keeps broad OR for legacy clients.
-          if (searchBy === "licenceno" || searchBy === "licenseno" || searchBy === "license") {
+          // licenceNo | name (firm/contact) | licenceNoOrName | mobile — default keeps broad OR for legacy clients.
+          if (searchBy === "licencenoorname") {
+            for (const word of traderSearchPatterns(q)) {
+              all.push(
+                or(
+                  ilike(traderLicences.licenceNo, word),
+                  ilike(traderLicences.provisionalLicenceNo, word),
+                  ilike(traderLicences.firmName, word),
+                  ilike(traderLicences.contactName, word),
+                )!,
+              );
+            }
+          } else if (searchBy === "licenceno" || searchBy === "licenseno" || searchBy === "license") {
             all.push(
               or(
                 ilike(traderLicences.licenceNo, pattern),

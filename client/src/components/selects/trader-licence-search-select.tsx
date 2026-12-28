@@ -12,7 +12,7 @@ import {
   type TraderLicenceSelectFields,
 } from "@shared/select-display-labels"
 
-export type TraderLicenceSearchBy = "licenceNo" | "name" | "mobile" | "all"
+export type TraderLicenceSearchBy = "licenceNo" | "name" | "licenceNoOrName" | "mobile" | "all"
 
 export type TraderLicenceSearchSelectProps = Omit<
   AsyncSearchSelectProps,

@@ -24,6 +24,21 @@ export function reportSearchPattern(q: string): string | undefined {
   return `%${esc}%`;
 }
 
+/**
+ * ILIKE patterns for a trader name / licence number query, one per word; a row should match all of them.
+ * Ignores "M/s." (stored with inconsistent spacing) and the class suffix in numbers such as "9745/A".
+ */
+export function traderSearchPatterns(q: string): string[] {
+  const words = q
+    .replace(/\bm\/s\b\.?/gi, " ")
+    .replace(/^\s*(?:ms|messrs)\.?(?=\s)/i, " ")
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").replace(/^(\d+)\/[a-z]$/i, "$1"))
+    .filter(Boolean);
+  // Nothing searchable left (e.g. just "M/s"): fall back to the literal text.
+  return (words.length ? words : [q]).map(reportSearchPattern).filter((p): p is string => Boolean(p));
+}
+
 export type ReportSortDir = "asc" | "desc";
 
 /** Whitelist `sort` against `allowed`; default `sortDir` is desc (first-click desc in UI). */
