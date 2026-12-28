@@ -107,8 +107,9 @@ function buildPayload(args: {
     // Only send traders the case asks for; a pick left over from another case must not be saved.
     traderLicenceId: (meta.requiresTraderLicence && args.traderLicenceId.trim()) || null,
     traderManualName: (meta.requiresManualTrader && args.traderManualName.trim()) || null,
-    traderManualContact: (meta.requiresManualTrader && args.traderManualContact.trim()) || null,
-    traderManualAddress: (meta.requiresManualTrader && args.traderManualAddress.trim()) || null,
+    // Case E asks for the name only.
+    traderManualContact: (args.caseType === "C" && args.traderManualContact.trim()) || null,
+    traderManualAddress: (args.caseType === "C" && args.traderManualAddress.trim()) || null,
     receiverTraderLicenceId: (meta.requiresReceiverTrader && args.receiverTraderLicenceId.trim()) || null,
     feePayer: (args.feePayer as MarketTransactionWizardInput["feePayer"]) || null,
     sellerType: (args.sellerType as MarketTransactionWizardInput["sellerType"]) || null,
@@ -1118,7 +1119,20 @@ export default function MarketTransactionWizard() {
               </div>
             )}
 
-            {meta.requiresManualTrader && (
+            {caseType === "E" && (
+              <div className="space-y-1 sm:col-span-2 border-t pt-4">
+                <Label htmlFor="transit-trader-name">Trader Name *</Label>
+                <Input
+                  id="transit-trader-name"
+                  value={traderManualName}
+                  onChange={(e) => setTraderManualName(e.target.value)}
+                  placeholder="Enter trader name"
+                />
+                <p className="text-xs text-muted-foreground">Printed on the receipt.</p>
+              </div>
+            )}
+
+            {caseType === "C" && (
               <>
                 <div className="space-y-1 sm:col-span-2 border-t pt-4"><Label>Unregistered trader</Label></div>
                 <div className="space-y-1"><Label>Name</Label><Input value={traderManualName} onChange={(e) => setTraderManualName(e.target.value)} /></div>
@@ -1481,6 +1495,10 @@ export default function MarketTransactionWizard() {
                     <p className="font-semibold text-base">Transit through Goa via Check Post</p>
                     <p className="text-muted-foreground text-xs mt-0.5">Case E — {meta.title}</p>
                   </div>
+                  <p>
+                    <span className="text-muted-foreground">Trader Name:</span>{" "}
+                    <span className="font-medium">{traderManualName.trim()}</span>
+                  </p>
                   {vehicleNumber.trim() ? (
                     <p>
                       <span className="text-muted-foreground">Vehicle No:</span>{" "}

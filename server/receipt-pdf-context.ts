@@ -296,7 +296,7 @@ async function buildParticularRows(receipt: ReceiptRow): Promise<ReceiptPdfParti
         amount: Number(br.adminChargesAmount) || 0,
       });
       rows.push({
-        label: `Validity ${br.validityLabel}; latest exit ${br.latestExitAtIso}`,
+        label: `Validity ${br.validityLabel}; latest exit ${formatReceiptGeneratedOnIst(br.latestExitAtIso)}`,
         amount: 0,
       });
     } else {

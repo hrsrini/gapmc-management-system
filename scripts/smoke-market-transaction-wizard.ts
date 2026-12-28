@@ -108,6 +108,7 @@ async function main() {
       caseType: "E" as const,
       entryLocationId: yard.id,
       transactionDate: today,
+      traderManualName: "Smoke Transit Trader",
       originatingState: "Maharashtra",
       destinationState: "Karnataka",
       securityDepositAmount: 1000,

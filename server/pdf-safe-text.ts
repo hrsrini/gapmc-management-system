@@ -9,6 +9,8 @@ export function pdfSafeText(s: string): string {
     .replace(/\u201c/g, '"')
     .replace(/\u201d/g, '"')
     .replace(/\u2026/g, "...")
+    .replace(/\u00b7/g, "-")
+    .replace(/\u2192/g, "->")
     .replace(/\u00a0/g, " ");
   let out = "";
   for (let i = 0; i < t.length; i++) {

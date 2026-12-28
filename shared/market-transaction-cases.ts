@@ -113,7 +113,8 @@ export const MARKET_TRANSACTION_CASES: Record<MarketTransactionCaseId, MarketTra
     receiptSummary: "Security Deposit + Admin Charges",
     requiresTraderLicence: false,
     allowsExpiredLicence: false,
-    requiresManualTrader: false,
+    /** Transit traders are not registered: name only, printed on the receipt. */
+    requiresManualTrader: true,
     requiresReceiverTrader: false,
     requiresFeePayer: false,
     requiresFarmer: false,

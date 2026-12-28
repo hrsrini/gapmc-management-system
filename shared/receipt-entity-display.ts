@@ -3,6 +3,8 @@ import { parseUnifiedEntityId } from "./unified-entity-id";
 function looksLikeOpaqueRecordId(s: string): boolean {
   const t = s.trim();
   if (t.length < 10) return false;
+  // A plain word ("Chandrakant", "CHANDRAKANT") is a typed name; generated ids mix case or contain digits.
+  if (/^(?:[A-Z]?[a-z]+|[A-Z]+)$/.test(t)) return false;
   return /^[a-zA-Z0-9_-]+$/.test(t);
 }
 
