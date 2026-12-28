@@ -420,17 +420,12 @@ export default function HrEmployeeDetail() {
     return docsForEmployee.map((d) => {
       const downloadUrl = employeeDocumentDownloadPath(id, d.id);
       const isOrderCopy = String(d.docType ?? "").trim() === "OrderCopy";
-      const isLeaveOrder = String(d.docType ?? "")
-        .trim()
-        .toLowerCase()
-        .startsWith("leave ");
       return {
         id: d.id,
         docType: d.docType,
         leaveTypeLabel: d.leaveTypeLabel || "—",
         orderNo: d.orderNo || "—",
         orderDate: d.orderDate || "—",
-        source: isOrderCopy ? "Posting update" : isLeaveOrder ? "Leave sanction" : "—",
         fileName: d.fileName,
         sizeBytes: d.sizeBytes,
         createdAt: d.createdAt,
@@ -994,13 +989,12 @@ export default function HrEmployeeDetail() {
                     { key: "leaveTypeLabel", header: "Leave Type" },
                     { key: "orderNo", header: "Order No." },
                     { key: "orderDate", header: "Order Date" },
-                    { key: "source", header: "Source" },
                     { key: "_file", header: "File", sortField: "fileName" },
                     { key: "createdAt", header: "Uploaded", sortField: "createdAt" },
                     { key: "_actions", header: "Actions" },
                   ]}
                   sourceRows={documentRows}
-                  searchKeys={["docType", "leaveTypeLabel", "orderNo", "orderDate", "source", "fileName", "createdAt"]}
+                  searchKeys={["docType", "leaveTypeLabel", "orderNo", "orderDate", "fileName", "createdAt"]}
                   searchPlaceholder="Search documents…"
                   defaultSortKey="createdAt"
                   defaultSortDir="desc"
