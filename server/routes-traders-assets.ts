@@ -90,7 +90,9 @@ import {
   traderLicenceIdsWithActiveMappingInYards,
   unmapLicenceLocation,
   upsertActiveLicenceMappings,
+  yardNamesByLicenceId,
 } from "./trader-licence-location-mappings";
+import { buildLicenceHolderWorkbook } from "./licence-holder-report-xlsx";
 import { parseUnifiedEntityId, unifiedEntityIdFromTrackA, unifiedEntityIdFromTrackB } from "@shared/unified-entity-id";
 import { resolveRentInvoiceCounterparty, resolveTrackAOperationalPayer } from "./rent-invoice-payer";
 import {
@@ -109,6 +111,7 @@ import {
   normalizeRentRevisionMode,
   resolveVacatedDisplayYmd,
   roundedMoney2,
+  todayYmdIst,
   todayYmdUtc,
 } from "@shared/premises-allocation";
 import { hasPermission } from "./auth";
@@ -2552,11 +2555,53 @@ export function registerTradersAssetsRoutes(app: Express) {
         const licenceBase = db.select().from(traderLicences);
         const licenceFiltered = wc ? licenceBase.where(wc) : licenceBase;
         const dataQ = licenceFiltered.orderBy(...orderLicenceReport(sortKey, sortDir));
+
+        // Licence holder list in Excel: every record matching the filters, not just the page on screen.
+        if (String(req.query.format ?? "").toLowerCase() === "xlsx") {
+          const holders = (await dataQ).filter((r) => String(r.licenceNo ?? "").trim());
+          const yardNames = await yardNamesByLicenceId(holders);
+          let yardLabel = "All yards";
+          if (yardId) {
+            const [y] = await db.select({ name: yards.name }).from(yards).where(eq(yards.id, yardId)).limit(1);
+            yardLabel = y?.name ?? yardId;
+          } else if (
+            !(allYards && isAdmin) &&
+            !checkPostBypass &&
+            !headOfficeBypass &&
+            scopedIds &&
+            scopedIds.length > 0
+          ) {
+            // The list is limited to the user's own yards, so the heading must not say "All yards".
+            const own = await db.select({ name: yards.name }).from(yards).where(inArray(yards.id, scopedIds));
+            yardLabel = own.map((y) => y.name).join(", ");
+          }
+          const [yyyy, mm, dd] = todayYmdIst().split("-");
+          const buf = await buildLicenceHolderWorkbook({
+            rows: holders.map((r) => ({ ...r, yardName: yardNames.get(r.id) ?? "" })),
+            yardLabel,
+            search: q,
+            generatedOn: `${dd}-${mm}-${yyyy}`,
+          });
+          res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+          res.setHeader("Content-Disposition", `attachment; filename="License_Holders_${yyyy}-${mm}-${dd}.xlsx"`);
+          res.setHeader("Cache-Control", "no-store");
+          return res.send(buf);
+        }
+
         const rows =
           pageSize === "all"
             ? await dataQ
             : await dataQ.limit(pageSize).offset((page - 1) * pageSize);
         res.setHeader("Cache-Control", "no-store");
+        if (String(req.query.withYardNames ?? "").trim() === "1") {
+          const yardNames = await yardNamesByLicenceId(rows);
+          return res.json({
+            total,
+            page,
+            pageSize,
+            rows: rows.map((r) => ({ ...r, yardName: yardNames.get(r.id) ?? "" })),
+          });
+        }
         return res.json({ total, page, pageSize, rows });
       }
 

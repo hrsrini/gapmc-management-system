@@ -59,6 +59,45 @@ export async function traderLicenceIdsWithActiveMappingInYards(yardIds: string[]
   return [...new Set(rows.map((r) => r.traderLicenceId))];
 }
 
+/** All yard names per licence, home yard first: "Curchorem Sub Yard, Margao Main Yard". */
+export async function yardNamesByLicenceId(
+  licences: { id: string; yardId: string }[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (licences.length === 0) return out;
+  const [yardRows, mappings] = await Promise.all([
+    db.select({ id: yards.id, name: yards.name, code: yards.code }).from(yards),
+    db
+      .select({
+        licenceId: traderLicenceLocationMappings.traderLicenceId,
+        yardId: traderLicenceLocationMappings.yardId,
+      })
+      .from(traderLicenceLocationMappings)
+      .where(
+        and(
+          eq(traderLicenceLocationMappings.status, "Active"),
+          inArray(
+            traderLicenceLocationMappings.traderLicenceId,
+            licences.map((l) => l.id),
+          ),
+        ),
+      ),
+  ]);
+  const nameById = new Map(yardRows.map((y) => [y.id, y.name || y.code || y.id]));
+  const mappedByLicence = new Map<string, string[]>();
+  for (const m of mappings) {
+    mappedByLicence.set(m.licenceId, [...(mappedByLicence.get(m.licenceId) ?? []), m.yardId]);
+  }
+  for (const l of licences) {
+    const others = (mappedByLicence.get(l.id) ?? [])
+      .filter((y) => y !== l.yardId)
+      .map((y) => nameById.get(y) ?? y)
+      .sort();
+    out.set(l.id, [...new Set([nameById.get(l.yardId) ?? l.yardId, ...others])].join(", "));
+  }
+  return out;
+}
+
 export async function listMappedYardsForLicence(traderLicenceId: string): Promise<LicenceMappedYardDto[]> {
   const rows = await db
     .select({

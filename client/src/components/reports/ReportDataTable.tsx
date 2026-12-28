@@ -19,6 +19,8 @@ export interface ReportTableColumn {
   header: string;
   /** Sent as `sort` when this header is clicked. If omitted, `key` is used unless `key` starts with "_". */
   sortField?: string;
+  /** Show the full text over several lines instead of cutting it off with "…". */
+  wrap?: boolean;
 }
 
 export interface ReportPagedParams {
@@ -328,7 +330,11 @@ export function ReportDataTable({
                       >
                         <div
                           className={
-                            scrollClip ? "truncate whitespace-nowrap" : "whitespace-normal break-words"
+                            scrollClip && c.wrap
+                              ? "w-[260px] whitespace-normal break-words"
+                              : scrollClip
+                                ? "truncate whitespace-nowrap"
+                                : "whitespace-normal break-words"
                           }
                         >
                           {cellContent(row, c.key)}

@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { useYardLabels } from "@/hooks/useYardLabels";
-import { FileText, Receipt, Banknote, Download, UserCircle, BarChart3, Table2, Truck, Clock } from "lucide-react";
+import { FileText, Receipt, Banknote, Download, UserCircle, BarChart3, Table2, Truck, Clock, Users } from "lucide-react";
 import {
   formatYearMonthLabel,
   formatYearMonthToDisplay,
@@ -24,6 +24,7 @@ import {
 } from "@/lib/dateFormat";
 import { formatInr } from "@/lib/formatInr";
 import { finalizeEntityDisplayName } from "@shared/receipt-entity-display";
+import { licenceAddressDisplay, licenceContactNumberDisplay } from "@shared/licence-holder-report";
 import {
   ReportDataTable,
   type ReportPagedParams,
@@ -53,7 +54,7 @@ function defaultSortKey(kind: ReportKind): string {
     case "staff":
       return "joiningDate";
     case "licences":
-      return "createdAt";
+      return "licenceNo";
     default:
       return "id";
   }
@@ -87,6 +88,7 @@ function buildPreviewUrl(
     case "staff":
       return `/api/hr/reports/staff-list?${sp}`;
     case "licences":
+      sp.set("withYardNames", "1");
       return `/api/ioms/traders/licences?${sp}`;
     default:
       return `/api/ioms/reports/rent-summary?${sp}`;
@@ -143,12 +145,13 @@ function columnsForKind(kind: ReportKind): ReportTableColumn[] {
       ];
     case "licences":
       return [
-        { key: "licenceNo", header: "Licence no." },
-        { key: "firmName", header: "Firm / trader name" },
+        { key: "licenceNo", header: "License Number" },
+        { key: "firmName", header: "Name of the License Holder", wrap: true },
+        { key: "validTo", header: "License Valid Till" },
+        { key: "_address", header: "Complete Address", wrap: true },
+        { key: "_contact", header: "Contact Number", sortField: "mobile" },
+        { key: "yardName", header: "Name of the Yard", sortField: "yardId", wrap: true },
         { key: "licenceType", header: "Type" },
-        { key: "mobile", header: "Mobile" },
-        { key: "yardName", header: "Yard", sortField: "yardId" },
-        { key: "validTo", header: "Valid to" },
         { key: "status", header: "Status" },
       ];
     default:
@@ -185,6 +188,7 @@ export default function IomsReports() {
   const [to, setTo] = useState("");
   const [yardId, setYardId] = useState<string>("all");
   const [previewKind, setPreviewKind] = useState<ReportKind>("licences");
+  const [licenceExporting, setLicenceExporting] = useState(false);
   const [ageingAsOfDisplay, setAgeingAsOfDisplay] = useState(() =>
     formatYmdToDisplay(new Date().toISOString().slice(0, 10)),
   );
@@ -306,6 +310,10 @@ export default function IomsReports() {
         out._cgst = formatRs(r.cgst);
         out._total = formatRs(r.totalAmount);
       }
+      if (previewKind === "licences") {
+        out._address = licenceAddressDisplay(r.address);
+        out._contact = licenceContactNumberDisplay(r.mobile);
+      }
       return out;
     });
   }, [pagedData?.rows, getYardName, previewKind]);
@@ -410,6 +418,40 @@ export default function IomsReports() {
         description: e instanceof Error ? e.message : "Unknown error",
         variant: "destructive",
       });
+    }
+  };
+
+  /** Excel list of licence holders for the selected yard; `asPreview` also applies the preview's search and sort. */
+  const downloadLicenceHoldersXlsx = async (asPreview: boolean) => {
+    setLicenceExporting(true);
+    try {
+      const params = new URLSearchParams({
+        paged: "1",
+        format: "xlsx",
+        q: asPreview ? tableParams.q : "",
+        sort: asPreview ? tableParams.sortKey : "licenceNo",
+        sortDir: asPreview ? tableParams.sortDir : "asc",
+      });
+      if (yardId && yardId !== "all") params.set("yardId", yardId);
+      const res = await fetch(`/api/ioms/traders/licences?${params}`, { credentials: "include" });
+      if (!res.ok) throw new Error(await res.text());
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const yardPart = yardId && yardId !== "all" ? getYardName(yardId).replace(/[^A-Za-z0-9]+/g, "_") : "All_Yards";
+      a.href = url;
+      a.download = `License_Holders_${yardPart}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast({ title: "Download started", description: `${a.download} is being saved.` });
+    } catch (e) {
+      toast({
+        title: "Download failed",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    } finally {
+      setLicenceExporting(false);
     }
   };
 
@@ -529,6 +571,19 @@ export default function IomsReports() {
                 onParamsChange={mergeTableParams}
                 isLoading={previewLoading}
                 searchPlaceholder={searchPlaceholderForKind(previewKind)}
+                toolbarExtra={
+                  previewKind === "licences" ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={licenceExporting}
+                      onClick={() => downloadLicenceHoldersXlsx(true)}
+                    >
+                      <Download className="h-4 w-4 mr-2" />
+                      {licenceExporting ? "Preparing…" : "Download Excel"}
+                    </Button>
+                  ) : undefined
+                }
               />
             )}
           </CardContent>
@@ -627,6 +682,29 @@ export default function IomsReports() {
         </Card>
 
         <div className="grid gap-4 md:grid-cols-3">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Users className="h-5 w-5" />
+                License holders
+              </CardTitle>
+              <CardDescription>
+                Complete list in Excel: name, license number, valid till, address, contact number and yard. Uses the yard
+                filter above; the From/To dates do not apply.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button
+                onClick={() => downloadLicenceHoldersXlsx(false)}
+                variant="outline"
+                className="w-full"
+                disabled={licenceExporting}
+              >
+                <Download className="h-4 w-4 mr-2" />
+                {licenceExporting ? "Preparing…" : "Download Excel"}
+              </Button>
+            </CardContent>
+          </Card>
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
