@@ -15,6 +15,7 @@ import {
   applySalutationsToCopyToLines,
   ensureSanctionCopyToTrailers,
   employeeMrHonorific,
+  formatSanctionLeaveDatesPhrase,
   leaveDaysInWords,
   type LeaveYardKind,
 } from "@shared/hr-leave-display";
@@ -495,7 +496,7 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
     );
   }
 
-  const fromDisp = formatLeaveOrderDate(lr.fromDate);
+  const datesPhrase = formatSanctionLeaveDatesPhrase(lr.fromDate, lr.toDate);
   const shortOrderTypes = new Set(["CL", "RH", "SPL_H"]);
 
   if (shortOrderTypes.has(lr.leaveType)) {
@@ -508,13 +509,13 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
           : lr.halfDay === "second_half"
             ? " (second half)"
             : "";
-      writeLeft(`${daysWord} ${dayWord} Casual leave${half} on ${fromDisp} approved.`, { gap: 0.55 });
+      writeLeft(`${daysWord} ${dayWord} Casual leave${half} ${datesPhrase} approved.`, { gap: 0.55 });
     } else if (lr.leaveType === "RH") {
       const occasion = (lr.reason ?? "").trim() || "________";
-      writeLeft(`${daysWord} ${dayWord} R.H. on ${fromDisp} approved i.e. of ${occasion}.`, { gap: 0.55 });
+      writeLeft(`${daysWord} ${dayWord} R.H. ${datesPhrase} approved i.e. of ${occasion}.`, { gap: 0.55 });
     } else {
       const duty = lr.dutyDateForSplH ? formatLeaveOrderDate(lr.dutyDateForSplH) : "________";
-      writeLeft(`${daysWord} ${dayWord} Special Holiday on ${fromDisp} approved i.e. of ${duty}.`, { gap: 0.55 });
+      writeLeft(`${daysWord} ${dayWord} Special Holiday ${datesPhrase} approved i.e. of ${duty}.`, { gap: 0.55 });
     }
   } else {
     writeLeft(

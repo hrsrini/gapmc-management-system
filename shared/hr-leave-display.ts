@@ -296,6 +296,18 @@ function joinWithAmpersand(parts: string[]): string {
   return `${parts.slice(0, -1).join(", ")} & ${parts[parts.length - 1]}`;
 }
 
+/**
+ * Leave dates on short sanction orders (CL / Special Holiday):
+ * one day → "on A"; two or three days → every date listed; longer → "from A to B".
+ */
+export function formatSanctionLeaveDatesPhrase(fromDate: string, toDate: string): string {
+  const fromDisp = formatLeaveOrderDateDisplay(fromDate);
+  const dates = enumerateIsoDatesInclusive(fromDate, toDate);
+  if (dates.length <= 1) return `on ${fromDisp}`;
+  if (dates.length <= 3) return `on ${joinWithAnd(dates.map((d) => formatLeaveOrderDateDisplay(d)))}`;
+  return `from ${fromDisp} to ${formatLeaveOrderDateDisplay(toDate)}`;
+}
+
 function formatNonWorkingSpanPhrase(fromIso: string, toIso: string): string | null {
   const dates = enumerateIsoDatesInclusive(fromIso, toIso);
   if (!dates.length) return null;
