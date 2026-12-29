@@ -44,6 +44,7 @@ import {
   formatLeaveCopyToLine,
   formatLeaveOrderDateDisplay,
   formatSanctionLeaveDatesPhrase,
+  isNextYearEntitlementLeave,
   leaveSupportingDocRequired,
   buildSanctionBalanceCertificateParagraph,
   buildSanctionContinuationParagraph,
@@ -1960,6 +1961,12 @@ export default function LeaveRequests() {
                   </span>
                 )}
               </div>
+              {isNextYearEntitlementLeave(newLeaveType, newFrom, todayYmd) && (
+                <p className="text-xs text-muted-foreground">
+                  This date is in {newFrom.slice(0, 4)}, so it counts against the {newFrom.slice(0, 4)} entitlement, not
+                  the balance above.
+                </p>
+              )}
               {newLeaveType.trim().toUpperCase() === "COMMUTED" && (
                 <p className="text-xs text-muted-foreground">Commuted Leave debits the Half Pay Leave balance at 2× calendar days.</p>
               )}

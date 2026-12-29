@@ -93,6 +93,7 @@ import {
   yardNamesByLicenceId,
 } from "./trader-licence-location-mappings";
 import { buildLicenceHolderWorkbook } from "./licence-holder-report-xlsx";
+import { findLicenceSyncGaps } from "./licence-sync-gaps";
 import { parseUnifiedEntityId, unifiedEntityIdFromTrackA, unifiedEntityIdFromTrackB } from "@shared/unified-entity-id";
 import { resolveRentInvoiceCounterparty, resolveTrackAOperationalPayer } from "./rent-invoice-payer";
 import {
@@ -2646,6 +2647,21 @@ export function registerTradersAssetsRoutes(app: Express) {
     } catch (e) {
       console.error(e);
       sendApiError(res, 500, "INTERNAL_ERROR", "Failed to fetch licences");
+    }
+  });
+
+  // License app licences the sync could not copy. Their yard is unknown, so only org-wide users see them.
+  app.get("/api/ioms/traders/licences/sync-gaps", async (req, res) => {
+    try {
+      const orgWide = Boolean(req.user?.roles.some((r) => r.tier === "ADMIN")) || req.headOfficeCentralBypass === true;
+      if (!orgWide) {
+        return sendApiError(res, 403, "AUTH_PERMISSION_DENIED", "Only Admin or Head Office can view licences missing from this list");
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json(await findLicenceSyncGaps());
+    } catch (e) {
+      console.error(e);
+      sendApiError(res, 500, "INTERNAL_ERROR", "Failed to compare licences with the License app");
     }
   });
 

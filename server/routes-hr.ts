@@ -106,8 +106,10 @@ import {
 } from "./hr-employee-rules";
 import { aadhaarFingerprintHmac, maskAadhaar, readAadhaarRawFromRequestBody } from "./aadhaar-fingerprint";
 import { inclusiveCalendarDays } from "./hr-leave-utils";
+import { todayYmdIst } from "@shared/premises-allocation";
 import {
   formatLeaveOrderDateDisplay,
+  isNextYearEntitlementLeave,
   leaveSupportingDocRequired,
   leaveTypeDisplayName,
   leaveTypeSkipsBalanceDebit,
@@ -133,6 +135,11 @@ import {
   validateRestrictedHolidayApplication,
   assertSufficientBalanceForApproval,
 } from "./hr-leave-validation";
+import {
+  getYearlyEntitlementUsage,
+  LeaveYearEntitlementError,
+  yearlyEntitlementExceededMessage,
+} from "./hr-leave-next-year";
 import { emailSanctionOrderPdf } from "./hr-leave-sanction-email";
 import { extFromPdfUpload } from "./upload-pdf-mime";
 import { assertSafeUploadRelativeKey, getUploadBlobStore } from "./object-storage";
@@ -2730,6 +2737,8 @@ export function registerHrRoutes(app: Express) {
         toDate: string;
         status: string;
         debitDays: number | null;
+        debitFromSetOffDays: number | null;
+        debitFromBalanceDays: number | null;
         halfDay: string | null;
         supersededByLeaveId: string | null;
       } | null = null;
@@ -2778,13 +2787,29 @@ export function registerHrRoutes(app: Express) {
       const prefixSuffix = await calculatePrefixSuffix(fromDate, toDate, locationType);
       const debitDays = calculateDebitDays({ leaveType, fromDate, toDate, halfDay });
 
-      if (debitDays > 0 && !leaveTypeSkipsBalanceDebit(leaveType)) {
+      if (isNextYearEntitlementLeave(leaveType, fromDate, todayYmdIst())) {
+        // CL / RH dated next year: that year's entitlement applies, not the balance that lapses on 31 December.
+        const usage = await getYearlyEntitlementUsage(db, {
+          employeeId,
+          leaveType,
+          fromDate,
+          statuses: ["Pending", "Verified", "Approved"],
+          excludeLeaveId: revisedFromLeaveId,
+          cfg: await getMergedSystemConfig(),
+        });
+        const limitErr = yearlyEntitlementExceededMessage(leaveType, usage, debitDays);
+        if (limitErr) return sendApiError(res, 400, "LEAVE_YEAR_ENTITLEMENT_EXCEEDED", limitErr);
+      } else if (debitDays > 0 && !leaveTypeSkipsBalanceDebit(leaveType)) {
         try {
           // For revisions, original debit is already taken — check net additional need
           let needCheck = debitDays;
           if (originalApproved) {
-            const origDebit =
-              originalApproved.debitDays != null
+            // Prefer the recorded debit: it is 0 for a leave approved ahead of its year.
+            const hasRecordedSplit =
+              originalApproved.debitFromSetOffDays != null || originalApproved.debitFromBalanceDays != null;
+            const origDebit = hasRecordedSplit
+              ? Number(originalApproved.debitFromSetOffDays ?? 0) + Number(originalApproved.debitFromBalanceDays ?? 0)
+              : originalApproved.debitDays != null
                 ? Number(originalApproved.debitDays)
                 : calculateDebitDays({
                     leaveType: originalApproved.leaveType,
@@ -3327,6 +3352,7 @@ export function registerHrRoutes(app: Express) {
           );
         }
       }
+      const leaveCfg = await getMergedSystemConfig();
       try {
         await db.transaction(async (tx) => {
           // Cancel Approved leave: restore balance once, then lock as Cancelled.
@@ -3402,7 +3428,23 @@ export function registerHrRoutes(app: Express) {
                 .where(eq(leaveRequests.id, orig.id));
             }
 
-            if (debitDays > 0) {
+            // CL / RH approved before the year it falls in: nothing is taken now; the 1 January credit is reduced by it.
+            let nextYearBalanceAfter: number | null = null;
+            if (isNextYearEntitlementLeave(existing.leaveType, existing.fromDate, todayYmdIst())) {
+              const usage = await getYearlyEntitlementUsage(tx, {
+                employeeId: existing.employeeId,
+                leaveType: existing.leaveType,
+                fromDate: existing.fromDate,
+                statuses: ["Approved"],
+                excludeLeaveId: existing.id,
+                cfg: leaveCfg,
+              });
+              const limitErr = yearlyEntitlementExceededMessage(existing.leaveType, usage, debitDays);
+              if (limitErr) throw new LeaveYearEntitlementError(limitErr);
+              updates.debitFromSetOffDays = 0;
+              updates.debitFromBalanceDays = 0;
+              nextYearBalanceAfter = Math.max(0, usage.entitlement - usage.used - debitDays);
+            } else if (debitDays > 0) {
               try {
                 await assertSufficientBalanceForApprovalTx(tx, existing.employeeId, existing.leaveType, debitDays);
                 const split = await debitLeaveBalanceOnApproval(tx, {
@@ -3433,7 +3475,7 @@ export function registerHrRoutes(app: Express) {
                   ),
                 )
                 .limit(1);
-              updates.balanceAfterSanctionDays = balRow ? Number(balRow.balanceDays ?? 0) : 0;
+              updates.balanceAfterSanctionDays = nextYearBalanceAfter ?? (balRow ? Number(balRow.balanceDays ?? 0) : 0);
               updates.setOffDaysAfterSanction =
                 balLeaveType === "EL" && balRow ? Number(balRow.setOffDays ?? 0) : 0;
             }
@@ -3465,6 +3507,9 @@ export function registerHrRoutes(app: Express) {
           await tx.update(leaveRequests).set(updates as Record<string, string | number | null>).where(eq(leaveRequests.id, id));
         });
       } catch (e) {
+        if (e instanceof LeaveYearEntitlementError) {
+          return sendApiError(res, 400, "LEAVE_YEAR_ENTITLEMENT_EXCEEDED", e.message);
+        }
         if (e instanceof Error && e.message === "LEAVE_INSUFFICIENT_BALANCE") {
           return sendApiError(
             res,

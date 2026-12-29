@@ -122,6 +122,20 @@ export function leaveTypeSkipsBalanceDebit(leaveType: string | null | undefined)
   return (LEAVE_TYPES_SKIP_BALANCE_DEBIT as readonly string[]).includes(t);
 }
 
+/**
+ * Casual Leave or Restricted Holiday dated in a later calendar year than `todayYmd`.
+ * These count against that year's entitlement, not the current balance (which lapses on 31 December).
+ */
+export function isNextYearEntitlementLeave(
+  leaveType: string | null | undefined,
+  fromDate: string | null | undefined,
+  todayYmd: string,
+): boolean {
+  const t = String(leaveType ?? "").trim().toUpperCase();
+  const from = String(fromDate ?? "").trim();
+  return (t === "CL" || t === "RH") && /^\d{4}-\d{2}-\d{2}/.test(from) && from.slice(0, 4) > todayYmd.slice(0, 4);
+}
+
 /** Medical / supporting PDF required when leave spans more than 3 calendar days. */
 export function leaveSupportingDocRequired(
   leaveType: string | null | undefined,

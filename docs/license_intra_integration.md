@@ -364,9 +364,9 @@ LIMIT 20;
 **Policy for gaps**
 
 - App 2-only rows (Hamali / Weighman / etc. with no LM number): leave as-is; `lm_*` stays null; do not gate on `lm_is_active`.
-- LM-only rows (`License Issued` / `License Expired` with a `license_number`): **auto-insert** into `trader_licences` via migration `059` / trigger (yard resolved from `applications.yard`; `licence_type` defaults to `Associated`; unknown yards → Margao Main).
+- LM-only rows (`License Issued` / `License Expired` with a `license_number`): **auto-insert** into `trader_licences` by the trigger (yard resolved from `applications.yard`; `licence_type` defaults to `Associated`). A licence whose yard is not recognised is **skipped**, and Trader Licences (M-02) warns Admin and Head Office about it. Correct the yard in the License app and save, and the trigger copies the licence.
 - Number format: `licence_no` must equal LM `license_number` (e.g. `10256`).
-- Re-run import: `npm run db:apply-m02-lm-trader-licence-import`
+- Do **not** re-run migrations `058`–`060` on a database that already has the sync: they hold older versions of the functions. The version running in production is `scripts/migrations/101-lm-licence-sync-live-definition.sql`.
 
 ### 4.5 Realtime publication
 
@@ -507,7 +507,7 @@ useEffect(() => {
 | Trader licence that exists in LM | Link by `licence_no`; do not invent expiry/commodities |
 | Edit linked row | Allow App 2 fields; block edits to LM-owned expiry/commodities |
 
-**Do** auto-create `trader_licences` from LM applications with an issued/expired `license_number` (migration `059` + trigger INSERT). Yard is resolved from `applications.yard`; `licence_type` defaults to `Associated`. IOMS-only types (Hamali, etc.) remain App 2-created when CRUD is re-enabled.
+**Do** auto-create `trader_licences` from LM applications with an issued/expired `license_number` (trigger INSERT, see migration `101`). Yard is resolved from `applications.yard`; `licence_type` defaults to `Associated`. IOMS-only types (Hamali, etc.) remain App 2-created when CRUD is re-enabled.
 
 ---
 

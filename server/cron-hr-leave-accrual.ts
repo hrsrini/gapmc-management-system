@@ -16,17 +16,9 @@ import { parseSystemConfigNumber } from "./system-config";
 import { sendNotificationStub } from "./notify";
 import { writeAuditLogSystem } from "./audit";
 import { proRataFactorForPeriod } from "./hr-leave-validation";
+import { creditYearlyLeave, employeeIsPwdForCl, yearlyEntitlementDays } from "./hr-leave-next-year";
 
 const nowIso = () => new Date().toISOString();
-
-/** PwD / PwBD category → higher CL entitlement. */
-export function employeeIsPwdForCl(category: string | null | undefined): boolean {
-  const c = String(category ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "");
-  return c === "pwd" || c === "pwbd" || c === "pwd." || c.includes("pwbd") || c.includes("personswithdisabilit");
-}
 
 async function upsertBalance(
   employeeId: string,
@@ -58,7 +50,7 @@ async function upsertBalance(
   return { before, after };
 }
 
-/** Absolute set (used for year-start CL/RH/SPL_H after lapse, or mid-year pro-rata). */
+/** Absolute set (used for year-start SPL_H after lapse). CL / RH use creditYearlyLeave. */
 async function setBalanceAbsolute(
   employeeId: string,
   leaveType: string,
@@ -112,10 +104,7 @@ export async function runHrLeaveAccrual(): Promise<{
   const year = today.slice(0, 4);
   const cfg = await getMergedSystemConfig();
   const elHalf = parseSystemConfigNumber(cfg, "leave_el_credit_half_year_days");
-  const clYear = parseSystemConfigNumber(cfg, "leave_cl_credit_year_days");
-  const clYearPwd = parseSystemConfigNumber(cfg, "leave_cl_credit_year_days_pwd");
   const hplHalf = parseSystemConfigNumber(cfg, "leave_hpl_credit_half_year_days");
-  const rhYear = parseSystemConfigNumber(cfg, "leave_rh_entitlement_per_year");
   const splHYear = parseSystemConfigNumber(cfg, "leave_spl_h_credit_year_days");
   const elCap = parseSystemConfigNumber(cfg, "leave_el_cap_days") || 300;
   const elSetOffThreshold = parseSystemConfigNumber(cfg, "leave_el_setoff_threshold_days") || 285;
@@ -323,50 +312,28 @@ export async function runHrLeaveAccrual(): Promise<{
         const periodEnd = `${year}-12-31`;
         const factor = proRataFactorForPeriod(e.joiningDate, periodStart, periodEnd);
 
-        const clBase = employeeIsPwdForCl(e.category) ? clYearPwd : clYear;
-        if (clBase > 0) {
-          const clCredit = Math.round(clBase * factor * 100) / 100;
-          if (clCredit > 0) {
-            const { before, after } = await setBalanceAbsolute(e.id, "CL", clCredit);
-            credited += 1;
-            await writeAuditLogSystem({
-              module: "M-01",
-              action: "LeaveCredit",
-              recordId: `leave_credit:${e.id}:CL:${today}`,
-              afterValue: {
-                employeeId: e.id,
-                leaveType: "CL",
-                creditedDays: clCredit,
-                before,
-                after,
-                date: today,
-                pwd: employeeIsPwdForCl(e.category),
-                rule: "calendar-year credit (1 Jan); prior unused already lapsed 31 Dec",
-              },
-            });
-          }
-        }
-
-        if (rhYear > 0) {
-          const rhCredit = Math.round(rhYear * factor * 100) / 100;
-          if (rhCredit > 0) {
-            const { before, after } = await setBalanceAbsolute(e.id, "RH", rhCredit);
-            credited += 1;
-            await writeAuditLogSystem({
-              module: "M-01",
-              action: "LeaveCredit",
-              recordId: `leave_credit:${e.id}:RH:${today}`,
-              afterValue: {
-                employeeId: e.id,
-                leaveType: "RH",
-                creditedDays: rhCredit,
-                before,
-                after,
-                date: today,
-                rule: "calendar-year credit (1 Jan); unused lapses 31 Dec",
-              },
-            });
-          }
+        // CL / RH: credit the year's entitlement less any leave already approved for this year.
+        for (const leaveType of ["CL", "RH"] as const) {
+          const entitlement = yearlyEntitlementDays(leaveType, e, year, cfg);
+          if (entitlement <= 0) continue;
+          const { before, after, approvedInAdvance } = await creditYearlyLeave(e.id, leaveType, entitlement, year, cryptoId);
+          credited += 1;
+          await writeAuditLogSystem({
+            module: "M-01",
+            action: "LeaveCredit",
+            recordId: `leave_credit:${e.id}:${leaveType}:${today}`,
+            afterValue: {
+              employeeId: e.id,
+              leaveType,
+              creditedDays: entitlement,
+              approvedInAdvance,
+              before,
+              after,
+              date: today,
+              ...(leaveType === "CL" ? { pwd: employeeIsPwdForCl(e.category) } : {}),
+              rule: "calendar-year credit (1 Jan) less leave already approved for the year; prior unused lapsed 31 Dec",
+            },
+          });
         }
 
         if (splHYear > 0) {

@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { FileCheck, AlertCircle, UserPlus } from "lucide-react";
 import { ReportDataTable, type ReportPagedParams } from "@/components/reports/ReportDataTable";
+import { LicenceSyncGapsAlert } from "@/components/traders/LicenceSyncGapsAlert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -193,6 +194,7 @@ export default function TraderLicences() {
           ) : null}
         </CardHeader>
         <CardContent className="space-y-4">
+          <LicenceSyncGapsAlert />
           {isAdmin ? (
             <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2">
               <Checkbox id="all-yards-licences" checked={allYards} onCheckedChange={(c) => setAllYards(c === true)} />

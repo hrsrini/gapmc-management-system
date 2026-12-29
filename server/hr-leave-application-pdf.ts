@@ -10,6 +10,7 @@ import {
   formatLeaveStampIst,
   formatLeaveStampLine,
   GAPLMB_LEAVE_OFFICE_ADDRESS,
+  isNextYearEntitlementLeave,
   leaveBalanceDisplayLabel,
   leaveTypeDisplayName,
   formatSanctionLeaveDatesPhrase,
@@ -652,7 +653,12 @@ export async function generateLeaveApplicationPdf(
     .filter(Boolean)
     .join(", ");
 
-  const balHint = await balanceHint(lr.employeeId, leaveType);
+  let balHint = await balanceHint(lr.employeeId, leaveType);
+  // Applied for ahead of its year: the balance on record is not the one this leave uses.
+  const appliedYmd = String(lr.appliedAt ?? lr.createdAt ?? "").slice(0, 10);
+  if (appliedYmd && isNextYearEntitlementLeave(leaveType, lr.fromDate, appliedYmd)) {
+    balHint += ` (this leave counts against the ${lr.fromDate.slice(0, 4)} entitlement)`;
+  }
   const periodDays = inclusiveCalendarDays(lr.fromDate, lr.toDate);
   const debitDays =
     lr.debitDays != null

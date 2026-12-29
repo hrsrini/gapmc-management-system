@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { db } from "./db";
 import { employees, leaveRequests, yards } from "@shared/db-schema";
 import { eq } from "drizzle-orm";
-import { employeeMrHonorific, leaveDaysInWords } from "@shared/hr-leave-display";
+import { employeeMrHonorific, isNextYearEntitlementLeave, leaveDaysInWords } from "@shared/hr-leave-display";
 import { getMergedSystemConfig } from "./system-config";
 import { readUploadedLeaveOrderSignatureBuffer } from "./leave-signature-storage";
 import { formatLeaveOrderDate, formatLeaveOrderDateToday } from "./hr-leave-pdf-shared";
@@ -77,6 +77,11 @@ export async function generateLeaveCancellationOrderPdf(
   const honorific = employeeMrHonorific(emp.gender, emp.maritalStatus);
   const leaveTypeLabel = LEAVE_TYPE_LABELS[lr.leaveType] ?? lr.leaveType;
   const debitDays = Number(lr.debitDays ?? 0) || 1;
+  // CL / RH approved ahead of its year and cancelled before the 1 January credit: nothing was taken, so nothing is returned.
+  const notYetDebited =
+    isNextYearEntitlementLeave(lr.leaveType, lr.fromDate, orderDate) &&
+    lr.debitFromBalanceDays != null &&
+    Number(lr.debitFromSetOffDays ?? 0) + Number(lr.debitFromBalanceDays) === 0;
   const daysWord = leaveDaysInWords(debitDays);
   const fromDisp = formatLeaveOrderDate(lr.fromDate);
   const toDisp = formatLeaveOrderDate(lr.toDate);
@@ -158,8 +163,11 @@ export async function generateLeaveCancellationOrderPdf(
     );
 
     writeJustified(
-      `Consequent upon cancellation of the above leave, ${debitDays} day(s) of ${leaveTypeLabel} ` +
-        `has/have been credited back to the leave account of the employee.`,
+      notYetDebited
+        ? `Consequent upon cancellation of the above leave, ${debitDays} day(s) of ${leaveTypeLabel} ` +
+            `shall not be debited to the leave account of the employee for the year ${lr.fromDate.slice(0, 4)}.`
+        : `Consequent upon cancellation of the above leave, ${debitDays} day(s) of ${leaveTypeLabel} ` +
+            `has/have been credited back to the leave account of the employee.`,
       0.45,
     );
 

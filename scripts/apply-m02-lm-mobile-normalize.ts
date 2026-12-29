@@ -6,6 +6,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import pg from "pg";
+import { assertLicenceSyncNotInstalled } from "./lm-licence-sync-guard";
 
 const { Client } = pg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,6 +21,7 @@ async function main() {
   const client = new Client({ connectionString: url, statement_timeout: 0 });
   await client.connect();
   try {
+    await assertLicenceSyncNotInstalled(client);
     await client.query(fs.readFileSync(sqlPath, "utf8"));
     console.log("Applied:", sqlPath);
 
