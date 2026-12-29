@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { formatInr } from "@/lib/formatInr";
-import { formatApiDateOrDateTime } from "@/lib/dateFormat";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
 import { Loader2, Landmark } from "lucide-react";
 import { Link } from "wouter";
 
@@ -23,6 +23,7 @@ interface UndepositedRow {
   id: string;
   receiptNo: string;
   createdAt: string;
+  generatedAt?: string | null;
   payerName: string | null;
   paymentMode: string;
   totalAmount: number;
@@ -228,7 +229,9 @@ export default function ReceiptDepositEntry() {
                     >
                       <Checkbox checked={selected.has(r.id)} onCheckedChange={() => toggle(r.id)} />
                       <span className="font-mono">{r.receiptNo}</span>
-                      <span className="text-muted-foreground">{formatApiDateOrDateTime(r.createdAt)}</span>
+                      <span className="text-muted-foreground whitespace-nowrap">
+                        {formatReceiptGeneratedOnIst(r.generatedAt || r.createdAt)}
+                      </span>
                       <span className="flex-1 truncate">{r.payerName ?? "—"}</span>
                       <span>{r.paymentMode}</span>
                       <span className="font-medium">{formatInr(r.totalAmount)}</span>

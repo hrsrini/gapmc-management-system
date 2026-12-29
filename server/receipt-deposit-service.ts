@@ -26,6 +26,7 @@ import {
 } from "./rent-deposit-ledger-from-receipt";
 import { parseM03CombinedBundleBreakdown } from "@shared/rent-combined-invoice";
 import { collectedPrincipalPaidForInvoice } from "./m03-invoice-payment-sum";
+import { resolveReceiptGeneratedAtMap } from "./receipt-generated-at";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -229,6 +230,8 @@ export type UndepositedReceiptRow = {
   id: string;
   receiptNo: string;
   createdAt: string;
+  /** Clock time printed on the receipt (`DD-MM-YYYY, HH:MM:SS` is formatted on the screen). */
+  generatedAt: string;
   payerName: string | null;
   paymentMode: string;
   totalAmount: number;
@@ -279,6 +282,7 @@ export async function listUndepositedReceipts(args: {
       totalAmount: iomsReceipts.totalAmount,
       yardId: iomsReceipts.yardId,
       sourceModule: iomsReceipts.sourceModule,
+      sourceRecordId: iomsReceipts.sourceRecordId,
       depositDeferredUntil: iomsReceipts.depositDeferredUntil,
       yardName: yards.name,
     })
@@ -287,10 +291,12 @@ export async function listUndepositedReceipts(args: {
     .where(and(...conds))
     .orderBy(iomsReceipts.createdAt);
 
+  const generated = await resolveReceiptGeneratedAtMap(rows);
   return rows.map((r) => ({
     id: r.id,
     receiptNo: r.receiptNo,
     createdAt: r.createdAt,
+    generatedAt: generated.get(r.id) ?? r.createdAt,
     payerName: r.payerName,
     paymentMode: r.paymentMode,
     totalAmount: Number(r.totalAmount ?? 0),
@@ -324,6 +330,7 @@ export async function listDeferredUndepositedReceipts(args: {
       totalAmount: iomsReceipts.totalAmount,
       yardId: iomsReceipts.yardId,
       sourceModule: iomsReceipts.sourceModule,
+      sourceRecordId: iomsReceipts.sourceRecordId,
       depositDeferredUntil: iomsReceipts.depositDeferredUntil,
       yardName: yards.name,
     })
@@ -332,10 +339,12 @@ export async function listDeferredUndepositedReceipts(args: {
     .where(and(...conds))
     .orderBy(iomsReceipts.depositDeferredUntil);
 
+  const generated = await resolveReceiptGeneratedAtMap(rows);
   return rows.map((r) => ({
     id: r.id,
     receiptNo: r.receiptNo,
     createdAt: r.createdAt,
+    generatedAt: generated.get(r.id) ?? r.createdAt,
     payerName: r.payerName,
     paymentMode: r.paymentMode,
     totalAmount: Number(r.totalAmount ?? 0),
@@ -677,10 +686,30 @@ export async function enrichDepositRecord(dep: typeof receiptDeposits.$inferSele
       payerName: iomsReceipts.payerName,
       paymentMode: iomsReceipts.paymentMode,
       receiptCreatedAt: iomsReceipts.createdAt,
+      sourceModule: iomsReceipts.sourceModule,
+      sourceRecordId: iomsReceipts.sourceRecordId,
     })
     .from(receiptDepositLines)
     .innerJoin(iomsReceipts, eq(iomsReceipts.id, receiptDepositLines.receiptId))
     .where(eq(receiptDepositLines.depositId, dep.id));
+  const generated = await resolveReceiptGeneratedAtMap(
+    lines.map((l) => ({
+      id: l.receiptId,
+      createdAt: l.receiptCreatedAt,
+      sourceModule: l.sourceModule,
+      sourceRecordId: l.sourceRecordId,
+    })),
+  );
+  const linesWithTime = lines.map((l) => ({
+    lineId: l.lineId,
+    receiptId: l.receiptId,
+    amount: l.amount,
+    receiptNo: l.receiptNo,
+    payerName: l.payerName,
+    paymentMode: l.paymentMode,
+    receiptCreatedAt: l.receiptCreatedAt,
+    receiptGeneratedAt: generated.get(l.receiptId) ?? l.receiptCreatedAt,
+  }));
   const [bank] = await db
     .select()
     .from(gaplmbBankAccounts)
@@ -689,7 +718,7 @@ export async function enrichDepositRecord(dep: typeof receiptDeposits.$inferSele
   let cashSubtotal = 0;
   let chequeDdSubtotal = 0;
   let otherSubtotal = 0;
-  for (const line of lines) {
+  for (const line of linesWithTime) {
     const amt = Number(line.amount ?? 0);
     const mode = String(line.paymentMode ?? "").trim();
     if (mode === "Cash") cashSubtotal += amt;
@@ -699,9 +728,9 @@ export async function enrichDepositRecord(dep: typeof receiptDeposits.$inferSele
   return {
     ...dep,
     bankAccount: bank ?? null,
-    lines,
+    lines: linesWithTime,
     totals: {
-      receiptCount: lines.length,
+      receiptCount: linesWithTime.length,
       cashSubtotal,
       chequeDdSubtotal,
       otherSubtotal,

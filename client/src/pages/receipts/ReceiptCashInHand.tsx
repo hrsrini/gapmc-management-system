@@ -28,7 +28,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/context/AuthContext";
 import { formatInr } from "@/lib/formatInr";
-import { formatApiDateOrDateTime } from "@/lib/dateFormat";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
 import { CalendarClock, ChevronDown, Landmark, Loader2, Mail, Wallet } from "lucide-react";
 import { Link } from "wouter";
 
@@ -36,6 +36,7 @@ interface UndepositedRow {
   id: string;
   receiptNo: string;
   createdAt: string;
+  generatedAt?: string | null;
   payerName: string | null;
   paymentMode: string;
   totalAmount: number;
@@ -335,7 +336,9 @@ export default function ReceiptCashInHand() {
                       {showAllLocations ? (
                         <td className="py-2 pr-3 text-muted-foreground">{r.yardName ?? "—"}</td>
                       ) : null}
-                      <td className="py-2 pr-3">{formatApiDateOrDateTime(r.createdAt)}</td>
+                      <td className="py-2 pr-3 whitespace-nowrap">
+                        {formatReceiptGeneratedOnIst(r.generatedAt || r.createdAt)}
+                      </td>
                       <td className="py-2 pr-3">{r.payerName ?? "—"}</td>
                       <td className="py-2 pr-3">{r.paymentMode}</td>
                       <td className="py-2 pr-3 text-right">{formatInr(r.totalAmount)}</td>

@@ -18,7 +18,8 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/context/AuthContext";
 import { formatInr } from "@/lib/formatInr";
-import { formatApiDateOrDateTime, formatYmdToDisplay } from "@/lib/dateFormat";
+import { formatYmdToDisplay } from "@/lib/dateFormat";
+import { formatReceiptGeneratedOnIst } from "@shared/receipt-generated-on";
 import {
   Eye,
   FileSpreadsheet,
@@ -36,6 +37,7 @@ interface DepositLine {
   paymentMode: string;
   amount: number;
   receiptCreatedAt?: string | null;
+  receiptGeneratedAt?: string | null;
 }
 
 interface DepositTotals {
@@ -457,8 +459,8 @@ export default function ReceiptDepositRegister() {
                       <tr key={line.receiptId} className="border-b align-top">
                         <td className="py-2 pr-2 font-medium">{line.receiptNo}</td>
                         <td className="py-2 pr-2 whitespace-nowrap">
-                          {line.receiptCreatedAt
-                            ? formatApiDateOrDateTime(line.receiptCreatedAt)
+                          {line.receiptGeneratedAt || line.receiptCreatedAt
+                            ? formatReceiptGeneratedOnIst(line.receiptGeneratedAt || line.receiptCreatedAt)
                             : "—"}
                         </td>
                         <td className="py-2 pr-2">{line.payerName ?? "—"}</td>
