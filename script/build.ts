@@ -1,6 +1,6 @@
 import { build as esbuild } from "esbuild";
 import { build as viteBuild } from "vite";
-import { rm, readFile, copyFile } from "fs/promises";
+import { rm, readFile, copyFile, mkdir } from "fs/promises";
 import { join } from "path";
 
 const POSTCSS_FROM_WARNING =
@@ -77,6 +77,13 @@ async function buildAll() {
     join("dist", "table.sql"),
   );
   console.log("copied connect-pg-simple table.sql -> dist/table.sql");
+
+  // Notice PDFs embed Carlito when the server has no Calibri.
+  await mkdir(join("dist", "fonts"), { recursive: true });
+  for (const file of ["Carlito-Regular.ttf", "Carlito-Bold.ttf", "OFL.txt"]) {
+    await copyFile(join("server", "fonts", file), join("dist", "fonts", file));
+  }
+  console.log("copied notice fonts -> dist/fonts");
 }
 
 buildAll().catch((err) => {

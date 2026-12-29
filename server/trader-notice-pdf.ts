@@ -1,9 +1,14 @@
+import fs from "fs";
+import path from "path";
 import { loadPdfDocumentConstructor } from "./pdfkit-loader";
 import { pdfSafeText } from "./pdf-safe-text";
-import { extractDocxParagraphs, readDocxPageSize } from "./trader-notice-docx";
+import { extractDocxStyledParagraphs, readDocxPageSize } from "./trader-notice-docx";
+import { readZip } from "./trader-notice-zip";
 
 const LEGAL_WIDTH = 612;
 const LEGAL_HEIGHT = 1008;
+const FONT_REGULAR = "NoticeBody";
+const FONT_BOLD = "NoticeBody-Bold";
 
 export interface PdfValidationResult {
   ok: boolean;
@@ -66,6 +71,75 @@ export function validateLegalSinglePagePdf(
   return { ok: true, pageCount, width, height };
 }
 
+function existingFile(candidates: string[]): string | null {
+  for (const file of candidates) {
+    try {
+      if (file && fs.existsSync(file)) return file;
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+/** Calibri when the machine has it; otherwise Carlito, which is metric-compatible with Calibri. */
+function resolveNoticeFonts(): { regular: string; bold: string } | null {
+  const bundled = [
+    path.join(process.cwd(), "server", "fonts"),
+    path.join(process.cwd(), "dist", "fonts"),
+    path.join(process.cwd(), "fonts"),
+  ];
+  const pairs: Array<[string, string]> = [
+    ["C:\\Windows\\Fonts\\calibri.ttf", "C:\\Windows\\Fonts\\calibrib.ttf"],
+    ["/usr/share/fonts/truetype/msttcorefonts/Calibri.ttf", "/usr/share/fonts/truetype/msttcorefonts/CalibriBold.ttf"],
+    ...bundled.map(
+      (dir) => [path.join(dir, "Carlito-Regular.ttf"), path.join(dir, "Carlito-Bold.ttf")] as [string, string],
+    ),
+    ["/usr/share/fonts/truetype/crosextra/Carlito-Regular.ttf", "/usr/share/fonts/truetype/crosextra/Carlito-Bold.ttf"],
+  ];
+  for (const [regular, bold] of pairs) {
+    if (existingFile([regular]) && existingFile([bold])) return { regular, bold };
+  }
+  return null;
+}
+
+function noticeSize(text: string, sizePt: number): number {
+  const title = text === "Renewal Notice" || text === "Late Renewal Notice";
+  if (title) return 14;
+  return Math.max(12, sizePt || 12);
+}
+
+/** Signature inserted into the populated Word file, used when the caller does not pass the image. */
+function signatureFromDocx(docx: Buffer): Buffer | null {
+  try {
+    const files = readZip(docx);
+    for (const [name, data] of files) {
+      if (/^word\/media\/secretary-signature\.(png|jpe?g)$/i.test(name) && data.length) return data;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function drawSignature(
+  doc: { y: number; image: (src: Buffer, x: number, y: number, opts: { fit: [number, number] }) => void; moveDown: (n: number) => void },
+  signature: Buffer,
+  x: number,
+  bottom: number,
+): boolean {
+  const sigW = 150;
+  const sigH = 48;
+  const overflow = doc.y + sigH > bottom;
+  try {
+    doc.image(signature, x, doc.y, { fit: [sigW, sigH] });
+    doc.y += sigH + 4;
+  } catch {
+    doc.moveDown(0.6);
+  }
+  return overflow;
+}
+
 export async function renderNoticePdfFromDocx(args: {
   docx: Buffer;
   signature?: Buffer | null;
@@ -74,8 +148,13 @@ export async function renderNoticePdfFromDocx(args: {
   const page = readDocxPageSize(args.docx);
   const landscape = page.landscape;
   const size: [number, number] = landscape ? [LEGAL_HEIGHT, LEGAL_WIDTH] : [LEGAL_WIDTH, LEGAL_HEIGHT];
-  const margin = 36;
+  const margin = 42;
   const doc = new PDFDocument({ size, margin, autoFirstPage: true });
+  const fonts = resolveNoticeFonts();
+  if (fonts) {
+    doc.registerFont(FONT_REGULAR, fonts.regular);
+    doc.registerFont(FONT_BOLD, fonts.bold);
+  }
   const chunks: Buffer[] = [];
   doc.on("data", (c: Buffer) => chunks.push(c));
   const done = new Promise<Buffer>((resolve, reject) => {
@@ -83,42 +162,42 @@ export async function renderNoticePdfFromDocx(args: {
     doc.on("error", reject);
   });
 
-  const paragraphs = extractDocxParagraphs(args.docx);
+  const paragraphs = extractDocxStyledParagraphs(args.docx);
+  const signature = args.signature?.length ? args.signature : signatureFromDocx(args.docx);
   const contentWidth = size[0] - margin * 2;
   const bottom = size[1] - margin;
   let overflow = false;
 
-  for (const raw of paragraphs) {
-    const text = raw.trim();
-    if (text === "[[SECRETARY_SIGNATURE]]" || text === "") {
-      if (text === "[[SECRETARY_SIGNATURE]]" && args.signature?.length) {
-        if (doc.y + 48 > bottom) overflow = true;
-        try {
-          doc.image(args.signature, margin, doc.y, { fit: [140, 46] });
-          doc.y += 50;
-        } catch {
-          doc.moveDown(0.4);
-        }
+  for (const para of paragraphs) {
+    const text = para.text.trim();
+    if (para.signature || text === "[[SECRETARY_SIGNATURE]]") {
+      if (signature?.length) {
+        const x = para.align === "right" ? margin + contentWidth - 150 : margin;
+        if (drawSignature(doc, signature, x, bottom)) overflow = true;
       } else {
-        doc.moveDown(0.35);
+        doc.moveDown(0.8);
       }
       continue;
     }
-    const upper = text.toUpperCase();
-    const heading =
-      upper === "CIRCULAR" ||
-      upper === "SECRETARY" ||
-      upper === "OFFICE OF THE" ||
-      text.startsWith("THE GOA AGRICULTURAL") ||
-      text.startsWith("GOA AGRICULTURAL") ||
-      text.startsWith("MARKETING BOARD") ||
-      text.startsWith("NO. GAPLMB");
-    doc.font(heading ? "Times-Bold" : "Times-Roman").fontSize(heading ? 11 : 9);
-    const align = heading && !text.startsWith("NO. GAPLMB") ? "center" : "left";
-    const height = doc.heightOfString(pdfSafeText(text), { width: contentWidth, align });
+    if (text === "") {
+      doc.moveDown(0.35);
+      continue;
+    }
+    const fontSize = noticeSize(text, para.sizePt);
+    const fontName = fonts
+      ? para.bold || text === "Renewal Notice" || text === "Late Renewal Notice"
+        ? FONT_BOLD
+        : FONT_REGULAR
+      : para.bold
+        ? "Helvetica-Bold"
+        : "Helvetica";
+    doc.font(fontName).fontSize(fontSize);
+    const align = para.align === "both" ? "justify" : para.align;
+    const safe = pdfSafeText(text);
+    const height = doc.heightOfString(safe, { width: contentWidth, align });
     if (doc.y + height > bottom) overflow = true;
-    doc.text(pdfSafeText(text), margin, doc.y, { width: contentWidth, align });
-    doc.moveDown(0.25);
+    doc.text(safe, margin, doc.y, { width: contentWidth, align, underline: para.underline });
+    doc.y += Math.max(4, para.afterPt);
   }
 
   if (doc.bufferedPageRange().count > 1) overflow = true;

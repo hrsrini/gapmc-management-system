@@ -32,8 +32,10 @@ import {
 } from "./trader-licence-location-mappings";
 import {
   buildDefaultNoticeDocx,
+  builtInNoticeTitle,
   defaultMapping,
   detectDocxPlaceholders,
+  extractDocxParagraphs,
   mappingComplete,
   populateNoticeDocx,
   readDocxPageSize,
@@ -41,7 +43,7 @@ import {
 } from "./trader-notice-docx";
 import { createNoticePdfConverter, type NoticePdfConverter } from "./trader-notice-convert";
 import { renderNoticePdfFromDocx, validateLegalSinglePagePdf } from "./trader-notice-pdf";
-import { zipStore } from "./trader-notice-zip";
+import { readZip, zipStore } from "./trader-notice-zip";
 
 export const NOTICE_SOURCE_FIELDS = [
   { key: "TRADER_NAME", label: "Trader Name" },
@@ -158,6 +160,69 @@ function licenceEligibleForNotice(lic: LicenceRow): string | null {
   return null;
 }
 
+const DEFAULT_TEMPLATE_FILE: Record<TraderNoticeType, string> = {
+  RENEWAL: "Renewal_Notice_template.docx",
+  LATE_RENEWAL: "Late_Renewal_Notice_template.docx",
+};
+
+/** Replace the built-in template when it is still the earlier Times New Roman layout. */
+async function upgradeBuiltInNoticeTemplate(noticeType: TraderNoticeType, userId?: string | null): Promise<void> {
+  const [active] = await db
+    .select()
+    .from(traderNoticeTemplates)
+    .where(and(eq(traderNoticeTemplates.noticeType, noticeType), eq(traderNoticeTemplates.status, "Active")))
+    .limit(1);
+  if (!active || active.fileName !== DEFAULT_TEMPLATE_FILE[noticeType]) return;
+  const current = await getUploadBlobStore().get(active.blobKey);
+  if (!current) return;
+  const title = builtInNoticeTitle(noticeType);
+  const paragraphs = extractDocxParagraphs(current).map((p) => p.trim());
+  const xml = readZip(current).get("word/document.xml")?.toString("utf8") ?? "";
+  if (paragraphs.includes(title) && xml.includes('w:ascii="Calibri"')) return;
+  // Only replace the earlier built-in layout. A differently named or restyled upload is left alone.
+  if (!xml.includes("Times New Roman") && !xml.includes("TimesNewRoman")) return;
+
+  const docx = buildDefaultNoticeDocx(noticeType);
+  const placeholders = detectDocxPlaceholders(docx);
+  const existing = await db
+    .select({ version: traderNoticeTemplates.version })
+    .from(traderNoticeTemplates)
+    .where(eq(traderNoticeTemplates.noticeType, noticeType))
+    .orderBy(desc(traderNoticeTemplates.version))
+    .limit(1);
+  const version = (existing[0]?.version ?? 0) + 1;
+  const id = nanoid();
+  const blobKey = `trader-notices/templates/${noticeType.toLowerCase()}-v${version}-${id}.docx`;
+  await getUploadBlobStore().put(
+    blobKey,
+    docx,
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  );
+  const ts = nowIso();
+  await db.insert(traderNoticeTemplates).values({
+    id,
+    noticeType,
+    version,
+    fileName: DEFAULT_TEMPLATE_FILE[noticeType],
+    blobKey,
+    placeholdersJson: JSON.stringify(placeholders),
+    mappingJson: active.mappingJson || JSON.stringify(defaultMapping()),
+    status: "Draft",
+    uploadedBy: userId ?? null,
+    uploadedAt: ts,
+    activatedBy: null,
+    activatedAt: null,
+  });
+  await db
+    .update(traderNoticeTemplates)
+    .set({ status: "Superseded" })
+    .where(eq(traderNoticeTemplates.id, active.id));
+  await db
+    .update(traderNoticeTemplates)
+    .set({ status: "Active", activatedBy: userId ?? null, activatedAt: ts })
+    .where(eq(traderNoticeTemplates.id, id));
+}
+
 export async function ensureDefaultTemplates(userId?: string | null): Promise<void> {
   for (const noticeType of ["RENEWAL", "LATE_RENEWAL"] as TraderNoticeType[]) {
     const [active] = await db
@@ -165,7 +230,10 @@ export async function ensureDefaultTemplates(userId?: string | null): Promise<vo
       .from(traderNoticeTemplates)
       .where(and(eq(traderNoticeTemplates.noticeType, noticeType), eq(traderNoticeTemplates.status, "Active")))
       .limit(1);
-    if (active) continue;
+    if (active) {
+      await upgradeBuiltInNoticeTemplate(noticeType, userId);
+      continue;
+    }
     const docx = buildDefaultNoticeDocx(noticeType);
     const placeholders = detectDocxPlaceholders(docx);
     const id = nanoid();
@@ -385,7 +453,7 @@ function fieldValues(args: {
   secretaryName: string;
 }): Record<string, string> {
   const rawName = traderDisplayName(args.lic);
-  const traderName = args.noticeType === "RENEWAL" ? stripLeadingMs(rawName) : rawName;
+  const traderName = stripLeadingMs(rawName);
   return {
     TRADER_NAME: traderName,
     FIRM_NAME: args.lic.firmName ?? "",
