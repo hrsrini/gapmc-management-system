@@ -3,7 +3,12 @@ import fs from "node:fs";
 import { db } from "./db";
 import { employees, leaveRequests, yards } from "@shared/db-schema";
 import { eq } from "drizzle-orm";
-import { employeeMrHonorific, isNextYearEntitlementLeave, leaveDaysInWords } from "@shared/hr-leave-display";
+import {
+  employeeMrHonorific,
+  isNextYearEntitlementLeave,
+  isPastYearEntitlementLeave,
+  leaveDaysInWords,
+} from "@shared/hr-leave-display";
 import { getMergedSystemConfig } from "./system-config";
 import { readUploadedLeaveOrderSignatureBuffer } from "./leave-signature-storage";
 import { formatLeaveOrderDate, formatLeaveOrderDateToday } from "./hr-leave-pdf-shared";
@@ -167,7 +172,9 @@ export async function generateLeaveCancellationOrderPdf(
         ? `Consequent upon cancellation of the above leave, ${debitDays} day(s) of ${leaveTypeLabel} ` +
             `shall not be debited to the leave account of the employee for the year ${lr.fromDate.slice(0, 4)}.`
         : `Consequent upon cancellation of the above leave, ${debitDays} day(s) of ${leaveTypeLabel} ` +
-            `has/have been credited back to the leave account of the employee.`,
+            `has/have been credited back to the leave account of the employee` +
+            // Cancelled after its year closed: the days return to that year, not the current balance.
+            `${isPastYearEntitlementLeave(lr.leaveType, lr.fromDate, orderDate) ? ` for the year ${lr.fromDate.slice(0, 4)}` : ""}.`,
       0.45,
     );
 

@@ -136,6 +136,20 @@ export function isNextYearEntitlementLeave(
   return (t === "CL" || t === "RH") && /^\d{4}-\d{2}-\d{2}/.test(from) && from.slice(0, 4) > todayYmd.slice(0, 4);
 }
 
+/**
+ * Casual Leave or Restricted Holiday dated in an earlier calendar year than `todayYmd`.
+ * These count against what was left when that year closed, not the current balance.
+ */
+export function isPastYearEntitlementLeave(
+  leaveType: string | null | undefined,
+  fromDate: string | null | undefined,
+  todayYmd: string,
+): boolean {
+  const t = String(leaveType ?? "").trim().toUpperCase();
+  const from = String(fromDate ?? "").trim();
+  return (t === "CL" || t === "RH") && /^\d{4}-\d{2}-\d{2}/.test(from) && from.slice(0, 4) < todayYmd.slice(0, 4);
+}
+
 /** Medical / supporting PDF required when leave spans more than 3 calendar days. */
 export function leaveSupportingDocRequired(
   leaveType: string | null | undefined,

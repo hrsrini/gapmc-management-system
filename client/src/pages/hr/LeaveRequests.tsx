@@ -45,6 +45,7 @@ import {
   formatLeaveOrderDateDisplay,
   formatSanctionLeaveDatesPhrase,
   isNextYearEntitlementLeave,
+  isPastYearEntitlementLeave,
   leaveSupportingDocRequired,
   buildSanctionBalanceCertificateParagraph,
   buildSanctionContinuationParagraph,
@@ -1965,6 +1966,12 @@ export default function LeaveRequests() {
                 <p className="text-xs text-muted-foreground">
                   This date is in {newFrom.slice(0, 4)}, so it counts against the {newFrom.slice(0, 4)} entitlement, not
                   the balance above.
+                </p>
+              )}
+              {isPastYearEntitlementLeave(newLeaveType, newFrom, todayYmd) && (
+                <p className="text-xs text-muted-foreground">
+                  This date is in {newFrom.slice(0, 4)}, so it counts against the balance left on 31/12/{newFrom.slice(0, 4)},
+                  not the balance above.
                 </p>
               )}
               {newLeaveType.trim().toUpperCase() === "COMMUTED" && (

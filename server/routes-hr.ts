@@ -110,6 +110,7 @@ import { todayYmdIst } from "@shared/premises-allocation";
 import {
   formatLeaveOrderDateDisplay,
   isNextYearEntitlementLeave,
+  isPastYearEntitlementLeave,
   leaveSupportingDocRequired,
   leaveTypeDisplayName,
   leaveTypeSkipsBalanceDebit,
@@ -140,6 +141,7 @@ import {
   LeaveYearEntitlementError,
   yearlyEntitlementExceededMessage,
 } from "./hr-leave-next-year";
+import { closedYearBalanceMessage, getClosedYearBalance, LeaveClosedYearError } from "./hr-leave-past-year";
 import { emailSanctionOrderPdf } from "./hr-leave-sanction-email";
 import { extFromPdfUpload } from "./upload-pdf-mime";
 import { assertSafeUploadRelativeKey, getUploadBlobStore } from "./object-storage";
@@ -2799,6 +2801,11 @@ export function registerHrRoutes(app: Express) {
         });
         const limitErr = yearlyEntitlementExceededMessage(leaveType, usage, debitDays);
         if (limitErr) return sendApiError(res, 400, "LEAVE_YEAR_ENTITLEMENT_EXCEEDED", limitErr);
+      } else if (isPastYearEntitlementLeave(leaveType, fromDate, todayYmdIst())) {
+        // CL / RH dated in a closed year: what was left that year applies, not the current year's balance.
+        const available = await getClosedYearBalance(db, { employeeId, leaveType, fromDate, revisedFromLeaveId });
+        const closedErr = closedYearBalanceMessage(leaveType, fromDate, available, debitDays);
+        if (closedErr) return sendApiError(res, 400, "LEAVE_CLOSED_YEAR_BALANCE", closedErr);
       } else if (debitDays > 0 && !leaveTypeSkipsBalanceDebit(leaveType)) {
         try {
           // For revisions, original debit is already taken — check net additional need
@@ -2817,7 +2824,11 @@ export function registerHrRoutes(app: Express) {
                     toDate: originalApproved.toDate,
                     halfDay: originalApproved.halfDay,
                   });
-            if (balanceLeaveTypeFor(leaveType) === balanceLeaveTypeFor(originalApproved.leaveType)) {
+            // A leave from a closed year gives nothing back to the current balance.
+            if (
+              balanceLeaveTypeFor(leaveType) === balanceLeaveTypeFor(originalApproved.leaveType) &&
+              !isPastYearEntitlementLeave(originalApproved.leaveType, originalApproved.fromDate, todayYmdIst())
+            ) {
               needCheck = Math.max(0, debitDays - origDebit);
             }
           }
@@ -3369,7 +3380,8 @@ export function registerHrRoutes(app: Express) {
                     toDate: existing.toDate,
                     halfDay: existing.halfDay,
                   });
-            if (creditDays > 0) {
+            // A leave from a closed year returns to that year (getClosedYearBalance), not to the current balance.
+            if (creditDays > 0 && !isPastYearEntitlementLeave(existing.leaveType, existing.fromDate, todayYmdIst())) {
               await creditLeaveBalanceOnReversal(tx, {
                 employeeId: existing.employeeId,
                 leaveType: existing.leaveType,
@@ -3413,7 +3425,7 @@ export function registerHrRoutes(app: Express) {
                       toDate: orig.toDate,
                       halfDay: orig.halfDay,
                     });
-              if (origDebit > 0) {
+              if (origDebit > 0 && !isPastYearEntitlementLeave(orig.leaveType, orig.fromDate, todayYmdIst())) {
                 await creditLeaveBalanceOnReversal(tx, {
                   employeeId: orig.employeeId,
                   leaveType: orig.leaveType,
@@ -3429,7 +3441,8 @@ export function registerHrRoutes(app: Express) {
             }
 
             // CL / RH approved before the year it falls in: nothing is taken now; the 1 January credit is reduced by it.
-            let nextYearBalanceAfter: number | null = null;
+            // CL / RH approved after its year closed: checked against what was left that year; nothing is taken now.
+            let otherYearBalanceAfter: number | null = null;
             if (isNextYearEntitlementLeave(existing.leaveType, existing.fromDate, todayYmdIst())) {
               const usage = await getYearlyEntitlementUsage(tx, {
                 employeeId: existing.employeeId,
@@ -3443,7 +3456,19 @@ export function registerHrRoutes(app: Express) {
               if (limitErr) throw new LeaveYearEntitlementError(limitErr);
               updates.debitFromSetOffDays = 0;
               updates.debitFromBalanceDays = 0;
-              nextYearBalanceAfter = Math.max(0, usage.entitlement - usage.used - debitDays);
+              otherYearBalanceAfter = Math.max(0, usage.entitlement - usage.used - debitDays);
+            } else if (isPastYearEntitlementLeave(existing.leaveType, existing.fromDate, todayYmdIst())) {
+              const available = await getClosedYearBalance(tx, {
+                employeeId: existing.employeeId,
+                leaveType: existing.leaveType,
+                fromDate: existing.fromDate,
+                revisedFromLeaveId: existing.revisedFromLeaveId,
+              });
+              const closedErr = closedYearBalanceMessage(existing.leaveType, existing.fromDate, available, debitDays);
+              if (closedErr) throw new LeaveClosedYearError(closedErr);
+              updates.debitFromSetOffDays = 0;
+              updates.debitFromBalanceDays = 0;
+              otherYearBalanceAfter = Math.max(0, Number(available) - debitDays);
             } else if (debitDays > 0) {
               try {
                 await assertSufficientBalanceForApprovalTx(tx, existing.employeeId, existing.leaveType, debitDays);
@@ -3475,7 +3500,7 @@ export function registerHrRoutes(app: Express) {
                   ),
                 )
                 .limit(1);
-              updates.balanceAfterSanctionDays = nextYearBalanceAfter ?? (balRow ? Number(balRow.balanceDays ?? 0) : 0);
+              updates.balanceAfterSanctionDays = otherYearBalanceAfter ?? (balRow ? Number(balRow.balanceDays ?? 0) : 0);
               updates.setOffDaysAfterSanction =
                 balLeaveType === "EL" && balRow ? Number(balRow.setOffDays ?? 0) : 0;
             }
@@ -3507,6 +3532,9 @@ export function registerHrRoutes(app: Express) {
           await tx.update(leaveRequests).set(updates as Record<string, string | number | null>).where(eq(leaveRequests.id, id));
         });
       } catch (e) {
+        if (e instanceof LeaveClosedYearError) {
+          return sendApiError(res, 400, "LEAVE_CLOSED_YEAR_BALANCE", e.message);
+        }
         if (e instanceof LeaveYearEntitlementError) {
           return sendApiError(res, 400, "LEAVE_YEAR_ENTITLEMENT_EXCEEDED", e.message);
         }
