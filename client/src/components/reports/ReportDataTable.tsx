@@ -286,7 +286,7 @@ export function ReportDataTable({
                           }
                         }}
                       >
-                        <span className="truncate">{c.header}</span>
+                        <span className={layout === "scroll" ? "whitespace-nowrap" : "truncate"}>{c.header}</span>
                         {active ? (
                           params.sortDir === "desc" ? (
                             <ArrowDown className="h-3.5 w-3.5 shrink-0 text-foreground" aria-hidden />

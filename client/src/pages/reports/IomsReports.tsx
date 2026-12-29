@@ -434,7 +434,10 @@ export default function IomsReports() {
       });
       if (yardId && yardId !== "all") params.set("yardId", yardId);
       const res = await fetch(`/api/ioms/traders/licences?${params}`, { credentials: "include" });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error || "The Excel file could not be prepared. Please try again.");
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -493,7 +496,13 @@ export default function IomsReports() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-2">
                 <Label>Yard</Label>
-                <Select value={yardId} onValueChange={setYardId}>
+                <Select
+                  value={yardId}
+                  onValueChange={(v) => {
+                    setYardId(v);
+                    mergeTableParams({ page: 1 });
+                  }}
+                >
                   <SelectTrigger>
                     <SelectValue placeholder="All yards" />
                   </SelectTrigger>
@@ -509,11 +518,27 @@ export default function IomsReports() {
               </div>
               <div className="space-y-2">
                 <Label>From (period/date)</Label>
-                <Input type="text" placeholder="e.g. 2024-04" value={from} onChange={(e) => setFrom(e.target.value)} />
+                <Input
+                  type="text"
+                  placeholder="e.g. 2024-04"
+                  value={from}
+                  onChange={(e) => {
+                    setFrom(e.target.value);
+                    mergeTableParams({ page: 1 });
+                  }}
+                />
               </div>
               <div className="space-y-2">
                 <Label>To (period/date)</Label>
-                <Input type="text" placeholder="e.g. 2025-03" value={to} onChange={(e) => setTo(e.target.value)} />
+                <Input
+                  type="text"
+                  placeholder="e.g. 2025-03"
+                  value={to}
+                  onChange={(e) => {
+                    setTo(e.target.value);
+                    mergeTableParams({ page: 1 });
+                  }}
+                />
               </div>
             </div>
           </CardContent>

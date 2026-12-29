@@ -8,6 +8,7 @@ import {
   iomsReceipts,
   employees,
   traderLicences,
+  yards,
 } from "@shared/db-schema";
 import type { ReportSortDir } from "./report-paging";
 
@@ -162,7 +163,11 @@ export function orderLicenceReport(sortKey: string, sortDir: ReportSortDir): SQL
     firmName: o(traderLicences.firmName, sortDir),
     licenceType: o(traderLicences.licenceType, sortDir),
     mobile: o(traderLicences.mobile, sortDir),
-    yardId: o(traderLicences.yardId, sortDir),
+    // By yard name, as shown on screen (yard ids are random text).
+    yardId:
+      sortDir === "asc"
+        ? sql`(select ${yards.name} from ${yards} where ${yards.id} = ${traderLicences.yardId}) ASC NULLS LAST`
+        : sql`(select ${yards.name} from ${yards} where ${yards.id} = ${traderLicences.yardId}) DESC NULLS LAST`,
     validTo: o(traderLicences.validTo, sortDir),
     validFrom: o(traderLicences.validFrom, sortDir),
     status: o(traderLicences.status, sortDir),
@@ -172,5 +177,7 @@ export function orderLicenceReport(sortKey: string, sortDir: ReportSortDir): SQL
   };
   const primary = map[sortKey] ?? desc(traderLicences.createdAt);
   if (sortKey === "id") return [primary];
+  // Equal values (same yard, status, valid-till date…) follow licence number order.
+  if (sortKey !== "licenceNo") return [primary, orderLicenceNoNumeric("asc"), desc(traderLicences.id)];
   return [primary, desc(traderLicences.id)];
 }
