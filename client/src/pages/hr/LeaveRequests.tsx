@@ -965,10 +965,24 @@ export default function LeaveRequests() {
     queryFn: () => fetch(`/api/hr/holidays?year=${leaveToYear}`).then((r) => r.json()),
     enabled: newOpen && leaveToYear !== rhYear,
   });
-  const restrictedHolidayDates = useMemo(
-    () => holidaysForRh.filter((h) => h.category === "Restricted").sort((a, b) => a.date.localeCompare(b.date)),
-    [holidaysForRh],
-  );
+  // Restricted Holidays from today onward, across every year entered in the Holiday Master.
+  const isRhApplication = newLeaveType.trim().toUpperCase() === "RH";
+  const rhFromYmd = localCalendarYmd();
+  const { data: restrictedHolidayDates, isError: restrictedHolidaysError } = useQuery<HolidayRow[]>({
+    queryKey: ["/api/hr/holidays", "restricted-from", rhFromYmd],
+    queryFn: () => fetchApiGet<HolidayRow[]>(`/api/hr/holidays?category=Restricted&from=${rhFromYmd}`),
+    enabled: newOpen && isRhApplication,
+    staleTime: 0,
+  });
+  const selectedRhIsListed = (restrictedHolidayDates ?? []).some((h) => h.date === newFrom);
+  // Drop a date carried over from another leave type or an earlier form; it would be submitted without being visible.
+  useEffect(() => {
+    if (!newOpen || !isRhApplication || newRevisedFromId || !restrictedHolidayDates) return;
+    if ((newFrom || newTo) && (!selectedRhIsListed || newTo !== newFrom)) {
+      setNewFrom("");
+      setNewTo("");
+    }
+  }, [newOpen, isRhApplication, newRevisedFromId, restrictedHolidayDates, selectedRhIsListed, newFrom, newTo]);
   const publicHolidaysInPeriod = useMemo(() => {
     if (!newFrom || !newTo || newFrom > newTo) return [] as HolidayRow[];
     const all = leaveToYear === rhYear ? holidaysForRh : [...holidaysForRh, ...holidaysForToYear];
@@ -1908,13 +1922,21 @@ export default function LeaveRequests() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__none__">Select date…</SelectItem>
-                    {restrictedHolidayDates.map((h) => (
+                    {newRevisedFromId && newFrom && !selectedRhIsListed ? (
+                      <SelectItem value={newFrom}>{newFrom} — date on the sanctioned leave</SelectItem>
+                    ) : null}
+                    {(restrictedHolidayDates ?? []).map((h) => (
                       <SelectItem key={h.id} value={h.date}>
                         {h.date} — {h.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {restrictedHolidaysError ? (
+                  <p className="text-xs text-destructive">Could not load Restricted Holidays. Close the form and try again.</p>
+                ) : restrictedHolidayDates?.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No upcoming Restricted Holidays in the Holiday Master.</p>
+                ) : null}
               </div>
             ) : (
             <div className="grid grid-cols-2 gap-2">

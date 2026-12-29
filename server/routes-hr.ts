@@ -4788,6 +4788,18 @@ export function registerHrRoutes(app: Express) {
 
   app.get("/api/hr/holidays", async (req, res) => {
     try {
+      // `from` (YYYY-MM-DD) returns every holiday on/after that date, across all years in the master.
+      if (req.query.from !== undefined) {
+        const from = normalizeIsoCalendarYmd(String(req.query.from));
+        if (!from) return sendApiError(res, 400, "HOLIDAY_INVALID_DATE", "from must be YYYY-MM-DD");
+        const category = String(req.query.category ?? "").trim();
+        const upcoming = await db
+          .select()
+          .from(hrHolidays)
+          .where(and(gte(hrHolidays.date, from), category ? eq(hrHolidays.category, category) : undefined))
+          .orderBy(asc(hrHolidays.date));
+        return res.json(upcoming);
+      }
       const yearParam = req.query.year ? Number(req.query.year) : new Date().getFullYear();
       const rows = await db
         .select()

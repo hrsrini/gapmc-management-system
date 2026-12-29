@@ -96,7 +96,7 @@ export default function HrHolidayCalendar() {
       return res.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/hr/holidays", selectedYear] });
+      queryClient.invalidateQueries({ queryKey: ["/api/hr/holidays"] });
       toast({ title: "Holiday saved" });
       closeDialog();
     },
@@ -109,7 +109,7 @@ export default function HrHolidayCalendar() {
       if (!res.ok) throw new Error("Delete failed");
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/hr/holidays", selectedYear] });
+      queryClient.invalidateQueries({ queryKey: ["/api/hr/holidays"] });
       toast({ title: "Holiday deleted" });
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
