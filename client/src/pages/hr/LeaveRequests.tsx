@@ -43,6 +43,7 @@ import {
   classifyLeaveYardKind,
   formatLeaveCopyToLine,
   formatLeaveOrderDateDisplay,
+  formatSanctionLeaveDatesPhrase,
   leaveSupportingDocRequired,
   buildSanctionBalanceCertificateParagraph,
   buildSanctionContinuationParagraph,
@@ -570,8 +571,8 @@ function SanctionOrderPreviewPanel({
       {shortOrderTypes.has(leave.leaveType) ? (
         <p className="text-muted-foreground">
           {isExPostFacto ? "Ex-post facto sanction" : "Sanction"} for {leaveTypeLabel} —{" "}
-          <span className="text-foreground font-medium">{Number(leave.debitDays ?? 0)} day(s)</span> on{" "}
-          {formatLeaveOrderDateDisplay(leave.fromDate)}.
+          <span className="text-foreground font-medium">{Number(leave.debitDays ?? 0)} day(s)</span>{" "}
+          {formatSanctionLeaveDatesPhrase(leave.fromDate, leave.toDate)}.
         </p>
       ) : (
         <>
@@ -648,6 +649,55 @@ function SanctionOrderPreviewPanel({
   );
 }
 
+
+/** Restricted Holidays to choose from, plus the date already on the leave being revised or edited (it may have passed). */
+function RestrictedHolidaySelect({
+  value,
+  onChange,
+  holidays,
+  loadFailed,
+  listFrom,
+  existingDate,
+}: {
+  value: string;
+  onChange: (date: string) => void;
+  holidays: HolidayRow[] | undefined;
+  loadFailed: boolean;
+  /** First date covered when past holidays are included; omit when the list starts today. */
+  listFrom?: string | null;
+  existingDate?: string | null;
+}) {
+  const rows = holidays ?? [];
+  const showExisting = Boolean(existingDate) && !rows.some((h) => h.date === existingDate);
+  return (
+    <div className="space-y-1">
+      <Label>Restricted holiday date</Label>
+      <Select value={value || "__none__"} onValueChange={(v) => onChange(v === "__none__" ? "" : v)}>
+        <SelectTrigger>
+          <SelectValue placeholder="Select Restricted Holiday date from holiday list" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="__none__">Select date…</SelectItem>
+          {showExisting ? <SelectItem value={existingDate!}>{existingDate} — current date on this leave</SelectItem> : null}
+          {rows.map((h) => (
+            <SelectItem key={h.id} value={h.date}>
+              {h.date} — {h.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {loadFailed ? (
+        <p className="text-xs text-destructive">Could not load Restricted Holidays. Close the form and try again.</p>
+      ) : holidays?.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {listFrom
+            ? `No Restricted Holidays from ${formatLeaveOrderDateDisplay(listFrom)} onward in the Holiday Master.`
+            : "No upcoming Restricted Holidays in the Holiday Master."}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 function calculateClientDebitDays(leaveType: string, fromDate: string, toDate: string, halfDay?: string): number {
   const days = inclusiveCalendarDays(fromDate, toDate);
@@ -965,24 +1015,36 @@ export default function LeaveRequests() {
     queryFn: () => fetch(`/api/hr/holidays?year=${leaveToYear}`).then((r) => r.json()),
     enabled: newOpen && leaveToYear !== rhYear,
   });
-  // Restricted Holidays from today onward, across every year entered in the Holiday Master.
+  // Restricted Holidays from 1 January of last year, across every later year in the Holiday Master.
+  // Forms list today onward; a late entry (ex-post facto / retrospective) on the new form lists them all.
   const isRhApplication = newLeaveType.trim().toUpperCase() === "RH";
-  const rhFromYmd = localCalendarYmd();
-  const { data: restrictedHolidayDates, isError: restrictedHolidaysError } = useQuery<HolidayRow[]>({
+  const todayYmd = localCalendarYmd();
+  const rhFromYmd = `${Number(todayYmd.slice(0, 4)) - 1}-01-01`;
+  const rhIncludePast = newExPostFacto || (isAdmin && newRetrospective);
+  const { data: allRestrictedHolidays, isError: restrictedHolidaysError } = useQuery<HolidayRow[]>({
     queryKey: ["/api/hr/holidays", "restricted-from", rhFromYmd],
     queryFn: () => fetchApiGet<HolidayRow[]>(`/api/hr/holidays?category=Restricted&from=${rhFromYmd}`),
-    enabled: newOpen && isRhApplication,
+    enabled: (newOpen && isRhApplication) || (editLeaveId != null && editLeaveType === "RH"),
     staleTime: 0,
   });
-  const selectedRhIsListed = (restrictedHolidayDates ?? []).some((h) => h.date === newFrom);
-  // Drop a date carried over from another leave type or an earlier form; it would be submitted without being visible.
+  const upcomingRestrictedHolidays = useMemo(
+    () => allRestrictedHolidays?.filter((h) => h.date >= todayYmd),
+    [allRestrictedHolidays, todayYmd],
+  );
+  const newFormRestrictedHolidays = rhIncludePast ? allRestrictedHolidays : upcomingRestrictedHolidays;
+  const revisedLeave = newRevisedFromId ? (list ?? []).find((l) => l.id === newRevisedFromId) : undefined;
+  const revisedRhDate = revisedLeave?.leaveType === "RH" ? revisedLeave.fromDate : null;
+  const selectedRhIsListed =
+    newFrom === revisedRhDate || (newFormRestrictedHolidays ?? []).some((h) => h.date === newFrom);
+  // Drop a date that is not in the list (other leave type, earlier form, or late entry unticked);
+  // it would be submitted without being visible.
   useEffect(() => {
-    if (!newOpen || !isRhApplication || newRevisedFromId || !restrictedHolidayDates) return;
+    if (!newOpen || !isRhApplication || !newFormRestrictedHolidays) return;
     if ((newFrom || newTo) && (!selectedRhIsListed || newTo !== newFrom)) {
       setNewFrom("");
       setNewTo("");
     }
-  }, [newOpen, isRhApplication, newRevisedFromId, restrictedHolidayDates, selectedRhIsListed, newFrom, newTo]);
+  }, [newOpen, isRhApplication, newFormRestrictedHolidays, selectedRhIsListed, newFrom, newTo]);
   const publicHolidaysInPeriod = useMemo(() => {
     if (!newFrom || !newTo || newFrom > newTo) return [] as HolidayRow[];
     const all = leaveToYear === rhYear ? holidaysForRh : [...holidaysForRh, ...holidaysForToYear];
@@ -1903,41 +1965,17 @@ export default function LeaveRequests() {
               )}
             </div>
             {newLeaveType.trim().toUpperCase() === "RH" ? (
-              <div className="space-y-1">
-                <Label>Restricted holiday date</Label>
-                <Select
-                  value={newFrom || "__none__"}
-                  onValueChange={(v) => {
-                    if (v === "__none__") {
-                      setNewFrom("");
-                      setNewTo("");
-                    } else {
-                      setNewFrom(v);
-                      setNewTo(v);
-                    }
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select Restricted Holiday date from holiday list" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none__">Select date…</SelectItem>
-                    {newRevisedFromId && newFrom && !selectedRhIsListed ? (
-                      <SelectItem value={newFrom}>{newFrom} — date on the sanctioned leave</SelectItem>
-                    ) : null}
-                    {(restrictedHolidayDates ?? []).map((h) => (
-                      <SelectItem key={h.id} value={h.date}>
-                        {h.date} — {h.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {restrictedHolidaysError ? (
-                  <p className="text-xs text-destructive">Could not load Restricted Holidays. Close the form and try again.</p>
-                ) : restrictedHolidayDates?.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No upcoming Restricted Holidays in the Holiday Master.</p>
-                ) : null}
-              </div>
+              <RestrictedHolidaySelect
+                value={newFrom}
+                onChange={(d) => {
+                  setNewFrom(d);
+                  setNewTo(d);
+                }}
+                holidays={newFormRestrictedHolidays}
+                loadFailed={restrictedHolidaysError}
+                listFrom={rhIncludePast ? rhFromYmd : null}
+                existingDate={revisedRhDate}
+              />
             ) : (
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
@@ -3066,24 +3104,37 @@ export default function LeaveRequests() {
               <Label>Leave type</Label>
               <Input value={editLeaveType} disabled />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label>From</Label>
-                <Input
-                  type="date"
-                  value={editFrom}
-                  onChange={(e) => setEditFrom(normalizeIsoCalendarYmd(e.target.value) ?? e.target.value)}
-                />
+            {editLeaveType === "RH" ? (
+              <RestrictedHolidaySelect
+                value={editFrom}
+                onChange={(d) => {
+                  setEditFrom(d);
+                  setEditTo(d);
+                }}
+                holidays={upcomingRestrictedHolidays}
+                loadFailed={restrictedHolidaysError}
+                existingDate={(list ?? []).find((l) => l.id === editLeaveId)?.fromDate}
+              />
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label>From</Label>
+                  <Input
+                    type="date"
+                    value={editFrom}
+                    onChange={(e) => setEditFrom(normalizeIsoCalendarYmd(e.target.value) ?? e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>To</Label>
+                  <Input
+                    type="date"
+                    value={editTo}
+                    onChange={(e) => setEditTo(normalizeIsoCalendarYmd(e.target.value) ?? e.target.value)}
+                  />
+                </div>
               </div>
-              <div className="space-y-1">
-                <Label>To</Label>
-                <Input
-                  type="date"
-                  value={editTo}
-                  onChange={(e) => setEditTo(normalizeIsoCalendarYmd(e.target.value) ?? e.target.value)}
-                />
-              </div>
-            </div>
+            )}
             {editPublicHolidaysInPeriod.length > 0 && (
               <div
                 className={

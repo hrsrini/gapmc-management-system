@@ -12,6 +12,7 @@ import {
   GAPLMB_LEAVE_OFFICE_ADDRESS,
   leaveBalanceDisplayLabel,
   leaveTypeDisplayName,
+  formatSanctionLeaveDatesPhrase,
 } from "@shared/hr-leave-display";
 import { db } from "./db";
 import { employees, leaveRequests, employeeLeaveBalances, yards, users } from "@shared/db-schema";
@@ -536,7 +537,7 @@ function renderShortForm(
 
   if (ctx.leaveType === "SPL_H" && ctx.dutyDateForSplH) {
     doc.text(
-      `I, ${ctx.empName}, ${ctx.designation}, request that I may kindly be granted Special Holiday on ${fromDisp} in lieu of duty attended on ${fmtDate(ctx.dutyDateForSplH)}.`,
+      `I, ${ctx.empName}, ${ctx.designation}, request that I may kindly be granted Special Holiday ${formatSanctionLeaveDatesPhrase(ctx.fromDate, ctx.toDate)} in lieu of duty attended on ${fmtDate(ctx.dutyDateForSplH)}.`,
       { align: "justify" },
     );
   } else if (ctx.leaveType === "RH") {

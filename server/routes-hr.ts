@@ -113,7 +113,7 @@ import {
   leaveTypeSkipsBalanceDebit,
 } from "@shared/hr-leave-display";
 import { normalizeIsoCalendarYmd } from "@shared/iso-calendar-ymd";
-import { calculatePrefixSuffix, calculateDebitDays, validateRhDate } from "./hr-leave-prefix-suffix";
+import { calculatePrefixSuffix, calculateDebitDays } from "./hr-leave-prefix-suffix";
 import { debitLeaveBalanceOnApproval, creditLeaveBalanceOnReversal, balanceLeaveTypeFor, assertSufficientBalanceForApprovalTx } from "./hr-leave-balance-debit";
 import {
   healLeaveBalanceEmployeeIds,
@@ -130,6 +130,7 @@ import {
   validateLeaveDurationCaps,
   validateCclLifetimeCap,
   validateLeaveDatesNotPublicHoliday,
+  validateRestrictedHolidayApplication,
   assertSufficientBalanceForApproval,
 } from "./hr-leave-validation";
 import { emailSanctionOrderPdf } from "./hr-leave-sanction-email";
@@ -2660,21 +2661,11 @@ export function registerHrRoutes(app: Express) {
         if (halfDay && days !== 1) return sendApiError(res, 400, "LEAVE_HALF_DAY_SINGLE", "Half-day Casual Leave is only for single-day applications.");
       }
 
-      const cfg = await getMergedSystemConfig();
-
-      // RH: validate date is on the Restricted list
+      // RH: on the Restricted list and within the yearly entitlement (a revision replaces its original, so skip that one)
       if (leaveType === "RH") {
-        if (fromDate !== toDate) return sendApiError(res, 400, "LEAVE_RH_SINGLE_DAY", "Restricted Holiday must be a single day.");
-        const isValidRh = await validateRhDate(fromDate);
-        if (!isValidRh) return sendApiError(res, 400, "LEAVE_RH_NOT_IN_LIST", "Selected date is not on the Restricted Holiday list for that year.");
-        const rhYear = Number(fromDate.slice(0, 4));
-        const rhCount = (await db.select().from(leaveRequests).where(
-          and(eq(leaveRequests.employeeId, employeeId), eq(leaveRequests.leaveType, "RH"))
-        )).filter((r) => !["Rejected", "Cancelled"].includes(String(r.status)) && String(r.fromDate).startsWith(String(rhYear))).length;
-        const rhEntitlement = Number(cfg.leave_rh_entitlement_per_year ?? "2");
-        if (rhCount >= rhEntitlement) {
-          return sendApiError(res, 400, "LEAVE_RH_EXHAUSTED", `Already availed ${rhEntitlement} Restricted Holidays this year.`);
-        }
+        const revisedId = body.revisedFromLeaveId != null ? String(body.revisedFromLeaveId).trim() : "";
+        const rhErr = await validateRestrictedHolidayApplication(employeeId, fromDate, toDate, revisedId || null);
+        if (rhErr) return sendApiError(res, 400, rhErr.code, rhErr.message);
       }
 
       // SPL_H: require duty date
@@ -3260,6 +3251,14 @@ export function registerHrRoutes(app: Express) {
         if (effectiveLeaveTypeEdit === "CCL") {
           const cclErr = await validateCclLifetimeCap(existing.employeeId, effectiveFromEdit, effectiveToEdit, existing.id);
           if (cclErr) return sendApiError(res, 400, "LEAVE_CCL_CAP", cclErr);
+        }
+        // RH: a changed date must meet the same rules as a new application.
+        if (
+          effectiveLeaveTypeEdit === "RH" &&
+          (existing.leaveType !== "RH" || effectiveFromEdit !== existing.fromDate || effectiveToEdit !== existing.toDate)
+        ) {
+          const rhErr = await validateRestrictedHolidayApplication(existing.employeeId, effectiveFromEdit, effectiveToEdit, existing.id);
+          if (rhErr) return sendApiError(res, 400, rhErr.code, rhErr.message);
         }
         const datesOrTypeChanged =
           updates.leaveType !== undefined || updates.fromDate !== undefined || updates.toDate !== undefined || updates.halfDay !== undefined;

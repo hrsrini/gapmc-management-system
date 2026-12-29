@@ -9,6 +9,7 @@ import { employeeLeaveBalances, hrHolidays, leaveRequests } from "@shared/db-sch
 import { getMergedSystemConfig, parseSystemConfigNumber } from "./system-config";
 import { inclusiveCalendarDays } from "./hr-leave-utils";
 import { balanceLeaveTypeFor } from "./hr-leave-balance-debit";
+import { validateRhDate } from "./hr-leave-prefix-suffix";
 
 export { LEAVE_PUBLIC_HOLIDAY_MESSAGE };
 
@@ -53,6 +54,41 @@ export async function validateLeaveDurationCaps(leaveType: string, fromDate: str
   if (upper === "PL") {
     const max = parseSystemConfigNumber(cfg, "leave_pl_default_days");
     if (max > 0 && days > max) return `Paternity Leave cannot exceed ${max} day(s) per application.`;
+  }
+  return null;
+}
+
+/**
+ * Restricted Holiday rules for a new, revised or edited application: single day, on the Holiday Master
+ * list, within the yearly entitlement. `excludeLeaveId` is the leave being edited or replaced by a revision.
+ */
+export async function validateRestrictedHolidayApplication(
+  employeeId: string,
+  fromDate: string,
+  toDate: string,
+  excludeLeaveId?: string | null,
+): Promise<{ code: string; message: string } | null> {
+  if (fromDate !== toDate) {
+    return { code: "LEAVE_RH_SINGLE_DAY", message: "Restricted Holiday must be a single day." };
+  }
+  if (!(await validateRhDate(fromDate))) {
+    return { code: "LEAVE_RH_NOT_IN_LIST", message: "Selected date is not on the Restricted Holiday list for that year." };
+  }
+  const year = fromDate.slice(0, 4);
+  const rows = await db
+    .select()
+    .from(leaveRequests)
+    .where(and(eq(leaveRequests.employeeId, employeeId), eq(leaveRequests.leaveType, "RH")));
+  const used = rows.filter(
+    (r) =>
+      r.id !== excludeLeaveId &&
+      !["Rejected", "Cancelled", "Superseded"].includes(String(r.status)) &&
+      String(r.fromDate).startsWith(year),
+  ).length;
+  const cfg = await getMergedSystemConfig();
+  const entitlement = Number(cfg.leave_rh_entitlement_per_year ?? "2");
+  if (used >= entitlement) {
+    return { code: "LEAVE_RH_EXHAUSTED", message: `Already availed ${entitlement} Restricted Holidays in ${year}.` };
   }
   return null;
 }
