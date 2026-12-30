@@ -19,6 +19,7 @@ import {
   leaveDaysInWords,
   type LeaveYardKind,
 } from "@shared/hr-leave-display";
+import { todayYmdIst } from "@shared/premises-allocation";
 import { getMergedSystemConfig } from "./system-config";
 import { readUploadedLeaveOrderSignatureBuffer } from "./leave-signature-storage";
 import {
@@ -115,7 +116,7 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
 
   const serviceBookNo = await ensureEmployeeServiceBookNo(emp.id, emp.serviceBookNo);
 
-  const year = new Date().getFullYear();
+  const year = Number(todayYmdIst().slice(0, 4));
   const fileNo = lr.fileNo?.trim() ? lr.fileNo.trim() : await getNextFileNo(serviceBookNo, year);
 
   if (!lr.fileNo?.trim()) {
@@ -141,7 +142,7 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
     orderDateYmd = (await resolveLeaveOrderDateFromAudit(leaveRequestId)) || "";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(orderDateYmd) && (lr.status === "Approved" || lr.status === "Superseded")) {
       // Last resort only when no audit trail exists (imported / pre-audit data).
-      orderDateYmd = new Date().toISOString().slice(0, 10);
+      orderDateYmd = todayYmdIst();
     }
     if (/^\d{4}-\d{2}-\d{2}$/.test(orderDateYmd)) {
       await db.update(leaveRequests).set({ orderDate: orderDateYmd }).where(eq(leaveRequests.id, leaveRequestId));

@@ -8,6 +8,7 @@ import { isNonSelectableEmployeeDesignation } from "@shared/hr-employee-selectab
 import { db } from "./db";
 import { designationMaster, employeeLeaveBalances, employees } from "@shared/db-schema";
 import { normalizeLeaveBalanceType } from "./hr-leave-balance-resolve";
+import { formatLeaveOrderDateToday } from "./hr-leave-pdf-shared";
 
 const EXPORT_LEAVE_COLS = ["CL", "RH", "SPL_H", "HPL", "PL", "ML", "EOL", "CCL", "EL"] as const;
 
@@ -35,14 +36,6 @@ function empDisplayName(e: {
   return [e.firstName, e.middleName, e.surname].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
 }
 
-function localAsOnDateDdMmYyyy(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${dd}/${mm}/${yyyy}`;
-}
-
 export async function buildLeaveBalanceExportAoa(asOnDate?: string): Promise<{
   aoa: (string | number)[][];
   asOnDisplay: string;
@@ -50,7 +43,7 @@ export async function buildLeaveBalanceExportAoa(asOnDate?: string): Promise<{
 }> {
   const asOnDisplay = asOnDate?.trim()
     ? formatLeaveOrderDateDisplay(asOnDate) || asOnDate.trim()
-    : localAsOnDateDdMmYyyy();
+    : formatLeaveOrderDateToday();
 
   const desigRows = await db
     .select({ id: designationMaster.id, code: designationMaster.code })

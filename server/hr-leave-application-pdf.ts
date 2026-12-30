@@ -20,6 +20,7 @@ import { db } from "./db";
 import { employees, leaveRequests, employeeLeaveBalances, yards, users } from "@shared/db-schema";
 import {
   resolveLeaveApplicationDateFromAudit,
+  ymdFromIsoish,
   resolveLeaveApprovedAt,
   resolveLeaveEnteredAt,
   resolveLeaveVerifiedAt,
@@ -656,10 +657,10 @@ export async function generateLeaveApplicationPdf(
 
   let balHint = await balanceHint(lr.employeeId, leaveType);
   // Applied for before or after its year: the balance on record is not the one this leave uses.
-  const appliedYmd = String(lr.appliedAt ?? lr.createdAt ?? "").slice(0, 10);
+  const appliedYmd = ymdFromIsoish(lr.appliedAt ?? lr.createdAt);
   if (appliedYmd && isNextYearEntitlementLeave(leaveType, lr.fromDate, appliedYmd)) {
     balHint += ` (this leave counts against the ${lr.fromDate.slice(0, 4)} entitlement)`;
-  } else if (isPastYearEntitlementLeave(leaveType, lr.fromDate, String(lr.createdAt ?? "").slice(0, 10))) {
+  } else if (isPastYearEntitlementLeave(leaveType, lr.fromDate, ymdFromIsoish(lr.createdAt))) {
     balHint += ` (this leave counts against the ${lr.fromDate.slice(0, 4)} balance)`;
   }
   const periodDays = inclusiveCalendarDays(lr.fromDate, lr.toDate);

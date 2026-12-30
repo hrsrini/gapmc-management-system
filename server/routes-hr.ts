@@ -3196,7 +3196,7 @@ export function registerHrRoutes(app: Express) {
         updates.rejectionRemarks = null;
         updates.approvedAt = now();
         if (!String(existing.orderDate ?? "").trim()) {
-          updates.orderDate = new Date().toISOString().slice(0, 10);
+          updates.orderDate = todayYmdIst();
         }
       }
       ["leaveType", "reason", "supportingDocumentUrl"].forEach((k) => {
@@ -5254,7 +5254,7 @@ export function registerHrRoutes(app: Express) {
       const encashmentOrderFileUrl = String(body.encashmentOrderFileUrl ?? "").trim();
       const encashmentOrderFileName = body.encashmentOrderFileName ? String(body.encashmentOrderFileName).trim() : null;
 
-      const todayYmd = new Date().toISOString().slice(0, 10);
+      const todayYmd = todayYmdIst();
 
       if (ltcStatus !== "Approved" && ltcStatus !== "Rejected") {
         return sendApiError(res, 400, "HR_LTC_STATUS_REQUIRED", "Select Approved or Rejected for LTC application.");

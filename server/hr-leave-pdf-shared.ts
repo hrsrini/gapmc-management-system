@@ -6,18 +6,20 @@ export {
 } from "@shared/hr-leave-display";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { auditLog } from "@shared/db-schema";
+import { todayYmdIst } from "@shared/premises-allocation";
 import { db } from "./db";
 
-/** Today's date on the sanction order header: DD/MM/YYYY. */
+/** Today's date (IST) on the sanction order header: DD/MM/YYYY. */
 export function formatLeaveOrderDateToday(d = new Date()): string {
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  return `${dd}/${mm}/${d.getFullYear()}`;
+  return todayYmdIst(d).split("-").reverse().join("/");
 }
 
-function ymdFromIsoish(raw: string | null | undefined): string {
+/** IST calendar date of a stored timestamp; a plain YYYY-MM-DD is returned unchanged. */
+export function ymdFromIsoish(raw: string | null | undefined): string {
   const s = String(raw ?? "").trim();
-  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return "";
+  const at = s.length > 10 ? new Date(s) : null;
+  return at && !Number.isNaN(at.getTime()) ? todayYmdIst(at) : s.slice(0, 10);
 }
 
 async function firstAuditTimestamp(

@@ -13,6 +13,7 @@ import {
   employeeMrHonorific,
   type LeaveYardKind,
 } from "@shared/hr-leave-display";
+import { todayYmdIst } from "@shared/premises-allocation";
 import { getMergedSystemConfig } from "./system-config";
 import { readUploadedLeaveOrderSignatureBuffer } from "./leave-signature-storage";
 import {
@@ -77,8 +78,8 @@ export async function generateLtcLeaveEncashmentOrderPdf(
   const signatoryDesig = (cfg.leave_order_signatory_designation || "Secretary").toUpperCase();
 
   const serviceBookNo = await ensureEmployeeServiceBookNo(emp.id, emp.serviceBookNo);
-  const todayYmd = new Date().toISOString().slice(0, 10);
-  const year = new Date().getFullYear();
+  const todayYmd = todayYmdIst();
+  const year = Number(todayYmd.slice(0, 4));
 
   const orderNo =
     opts?.existingOrderNo?.trim() ||
