@@ -4,6 +4,7 @@ import {
   LEAVE_PUBLIC_HOLIDAY_MESSAGE,
   isSingleDayLeavePeriod,
 } from "@shared/hr-leave-display";
+import { todayYmdIst } from "@shared/premises-allocation";
 import { db } from "./db";
 import { employeeLeaveBalances, hrHolidays, leaveRequests } from "@shared/db-schema";
 import { getMergedSystemConfig, parseSystemConfigNumber } from "./system-config";
@@ -134,7 +135,7 @@ export async function assertSufficientBalanceForApproval(
     .limit(1);
   if (!bal) throw new Error("LEAVE_INSUFFICIENT_BALANCE");
 
-  const asOf = new Date().toISOString().slice(0, 10);
+  const asOf = todayYmdIst();
   let available = Number(bal.balanceDays ?? 0);
   if (balLeaveType === "EL") {
     const setOff = Number(bal.setOffDays ?? 0);

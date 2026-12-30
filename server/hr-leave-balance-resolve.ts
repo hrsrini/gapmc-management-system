@@ -4,6 +4,7 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
+import { todayYmdIst } from "@shared/premises-allocation";
 import { db } from "./db";
 import { employeeLeaveBalances, employees } from "@shared/db-schema";
 
@@ -302,11 +303,11 @@ export function buildLeaveBalanceStatementLines(
  * Default EL set-off expiry = end of current half-year (matches accrual cron):
  * Jan–Jun → YYYY-06-30; Jul–Dec → YYYY-12-31.
  */
-export function defaultElSetOffExpiryDate(asOfYmd = new Date().toISOString().slice(0, 10)): string {
+export function defaultElSetOffExpiryDate(asOfYmd = todayYmdIst()): string {
   const raw = String(asOfYmd).trim().slice(0, 10);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  const y = m ? m[1]! : String(new Date().getFullYear());
-  const month = m ? Number(m[2]) : new Date().getMonth() + 1;
+  const ymd = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : todayYmdIst();
+  const y = ymd.slice(0, 4);
+  const month = Number(ymd.slice(5, 7));
   return month <= 6 ? `${y}-06-30` : `${y}-12-31`;
 }
 
@@ -324,7 +325,7 @@ export function resolveElSetOffExpiryDate(
 
 /** Persist missing EL set-off expiry dates (rows with set_off_days > 0 and null expiry). */
 export async function healMissingElSetOffExpiryDates(employeeId?: string): Promise<number> {
-  const asOf = new Date().toISOString().slice(0, 10);
+  const asOf = todayYmdIst();
   const defaultExpiry = defaultElSetOffExpiryDate(asOf);
   const rows = employeeId
     ? await db

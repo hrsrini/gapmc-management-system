@@ -4,6 +4,7 @@
  */
 import { and, eq } from "drizzle-orm";
 import { leaveTypeSkipsBalanceDebit } from "@shared/hr-leave-display";
+import { todayYmdIst } from "@shared/premises-allocation";
 import { db } from "./db";
 import { employeeLeaveBalances, leaveRequests } from "@shared/db-schema";
 import { calculateDebitDays } from "./hr-leave-prefix-suffix";
@@ -41,7 +42,7 @@ export async function debitLeaveBalanceOnApproval(
 
   if (!bal) throw new Error("LEAVE_INSUFFICIENT_BALANCE");
 
-  const asOf = params.asOfDate ?? new Date().toISOString().slice(0, 10);
+  const asOf = params.asOfDate ?? todayYmdIst();
   let remaining = debitDays;
   let setOffDays = Number(bal.setOffDays ?? 0);
   const balanceDays = Number(bal.balanceDays ?? 0);
@@ -159,7 +160,7 @@ export async function assertSufficientBalanceForApprovalTx(
     .limit(1);
   if (!bal) throw new Error("LEAVE_INSUFFICIENT_BALANCE");
 
-  const asOf = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const asOf = asOfDate ?? todayYmdIst();
   let available = Number(bal.balanceDays ?? 0);
   if (balLeaveType === "EL") {
     const setOff = Number(bal.setOffDays ?? 0);
