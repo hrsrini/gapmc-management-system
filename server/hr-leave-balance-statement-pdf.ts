@@ -5,6 +5,7 @@ import PDFDocument from "pdfkit";
 import { eq } from "drizzle-orm";
 import { formatLeaveOrderDateDisplay } from "@shared/hr-leave-display";
 import { parseAdditionalChargeYardIds } from "@shared/hr-additional-charge-locations";
+import { APP_TIME_ZONE } from "@shared/premises-allocation";
 import { db } from "./db";
 import { employeeLeaveBalances, employees, yards } from "@shared/db-schema";
 import {
@@ -14,8 +15,20 @@ import {
   healMissingElSetOffExpiryDates,
 } from "./hr-leave-balance-resolve";
 
+/** Date and time in Indian Standard Time, whatever the server's own time zone. */
 function formatAsOnStamp(d = new Date()): { isoDate: string; display: string } {
-  const isoDate = d.toISOString().slice(0, 10);
+  const part = new Intl.DateTimeFormat("en-GB", {
+    timeZone: APP_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  })
+    .formatToParts(d)
+    .reduce<Record<string, string>>((acc, p) => ({ ...acc, [p.type]: p.value }), {});
   const months = [
     "JANUARY",
     "FEBRUARY",
@@ -30,17 +43,14 @@ function formatAsOnStamp(d = new Date()): { isoDate: string; display: string } {
     "NOVEMBER",
     "DECEMBER",
   ];
-  const day = d.getDate();
-  const month = months[d.getMonth()]!;
-  const year = d.getFullYear();
-  let h = d.getHours();
-  const m = String(d.getMinutes()).padStart(2, "0");
-  const s = String(d.getSeconds()).padStart(2, "0");
-  const ampm = h >= 12 ? "PM" : "AM";
-  h = h % 12;
-  if (h === 0) h = 12;
-  const display = `${day} ${month} ${year} AT ${String(h).padStart(2, "0")}:${m}:${s} ${ampm}`;
-  return { isoDate, display };
+  const day = Number(part.day);
+  const month = months[Number(part.month) - 1]!;
+  const year = part.year!;
+  const h24 = Number(part.hour);
+  const ampm = h24 >= 12 ? "PM" : "AM";
+  const h = h24 % 12 || 12;
+  const display = `${day} ${month} ${year} AT ${String(h).padStart(2, "0")}:${part.minute}:${part.second} ${ampm} IST`;
+  return { isoDate: `${year}-${part.month}-${part.day}`, display };
 }
 
 function empDisplayName(e: {
