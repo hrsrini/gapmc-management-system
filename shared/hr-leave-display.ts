@@ -572,6 +572,11 @@ export function buildSanctionGrantParagraph(opts: {
   prefixFromDate?: string | null;
   suffixToDate?: string | null;
   prefixSuffixDisallowed?: boolean | null;
+  /** When LTC is proposed, replace the headquarters sentence with the LTC permission sentence. */
+  ltcProposed?: boolean | null;
+  ltcBlockYear?: string | null;
+  ltcLeaveEncashment?: boolean | null;
+  encashmentDays?: number | null;
 }): string {
   const mr = employeeMrHonorific(opts.gender, opts.maritalStatus);
   const desig = opts.designation?.trim() || "";
@@ -597,10 +602,51 @@ export function buildSanctionGrantParagraph(opts: {
   if (perm) text += `, ${perm}`;
   text += ".";
   const hq = opts.leaveHq?.trim();
-  if (hq) {
+  if (opts.ltcProposed) {
+    text += ` ${buildSanctionLtcPermissionSentence({
+      gender: opts.gender,
+      ltcBlockYear: opts.ltcBlockYear,
+      ltcLeaveEncashment: opts.ltcLeaveEncashment,
+      encashmentDays: opts.encashmentDays,
+      leaveHq: hq,
+    })}`;
+  } else if (hq) {
     text +=
       ` ${employeeSubjectPronoun(opts.gender)} is allowed to leave the headquarters to proceed to ${hq}` +
       ` during the above leave period.`;
+  }
+  return text;
+}
+
+/**
+ * LTC permission sentence used on the sanction order in place of
+ * "allowed to leave the headquarters". Office wording from the marked order:
+ * "He is allowed to avail LTC for the block year 2022-2026, entitled for 10 days
+ * leave encashment and to visit the … during the leave period."
+ */
+export function buildSanctionLtcPermissionSentence(opts: {
+  gender?: string | null;
+  ltcBlockYear?: string | null;
+  ltcLeaveEncashment?: boolean | null;
+  encashmentDays?: number | null;
+  leaveHq?: string | null;
+}): string {
+  const pronoun = employeeSubjectPronoun(opts.gender);
+  const block = String(opts.ltcBlockYear ?? "").trim();
+  let text = `${pronoun} is allowed to avail LTC`;
+  if (block) text += ` for the block year ${block}`;
+  const hq = String(opts.leaveHq ?? "").trim();
+  const encash = opts.ltcLeaveEncashment === true;
+  const days = Number(opts.encashmentDays ?? 10);
+  const encashDays = Number.isFinite(days) && days > 0 ? days : 10;
+  if (encash && hq) {
+    text += `, entitled for ${encashDays} days leave encashment and to visit the ${hq} during the leave period.`;
+  } else if (encash) {
+    text += `, entitled for ${encashDays} days leave encashment.`;
+  } else if (hq) {
+    text += ` and to visit the ${hq} during the leave period.`;
+  } else {
+    text += ".";
   }
   return text;
 }

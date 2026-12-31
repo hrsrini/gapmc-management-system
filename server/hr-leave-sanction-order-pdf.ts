@@ -538,17 +538,15 @@ export async function generateSanctionOrderPdf(leaveRequestId: string): Promise<
         prefixFromDate: lr.prefixFromDate,
         suffixToDate: lr.suffixToDate,
         prefixSuffixDisallowed: lr.prefixSuffixDisallowed,
+        ltcProposed: lr.ltcProposed,
+        ltcBlockYear: lr.ltcBlockYear,
+        ltcLeaveEncashment: lr.ltcLeaveEncashment,
+        encashmentDays: lr.encashmentDays,
       }),
       { gap: 0.35 },
     );
     const hasLtcEncashment = lr.ltcProposed === true && lr.ltcLeaveEncashment === true;
     const encashDays = Number(lr.encashmentDays ?? 10) || 10;
-    if (hasLtcEncashment) {
-      writeLeft(
-        `The LTC application has been received, wherein the applicant has opted to avail Leave Encashment for a period of ${encashDays} days.`,
-        { gap: 0.35 },
-      );
-    }
     writeLeft(
       buildSanctionContinuationParagraph({
         gender: emp.gender,
