@@ -134,6 +134,7 @@ import {
   validateCclLifetimeCap,
   validateLeaveDatesNotPublicHoliday,
   validateRestrictedHolidayApplication,
+  casualLeaveApplicationError,
   assertSufficientBalanceForApproval,
 } from "./hr-leave-validation";
 import {
@@ -2663,12 +2664,8 @@ export function registerHrRoutes(app: Express) {
         return sendApiError(res, 400, "LEAVE_INVALID_TYPE", `Leave type must be one of: ${VALID_TYPES.join(", ")}`);
       }
 
-      // CL: max 3 consecutive days; half-day only for single day
-      if (leaveType === "CL") {
-        const days = inclusiveCalendarDays(fromDate, toDate);
-        if (days > 3) return sendApiError(res, 400, "E_LVE_004", "Casual Leave maximum is 3 consecutive days per application.");
-        if (halfDay && days !== 1) return sendApiError(res, 400, "LEAVE_HALF_DAY_SINGLE", "Half-day Casual Leave is only for single-day applications.");
-      }
+      const clErr = casualLeaveApplicationError(leaveType, fromDate, toDate, halfDay);
+      if (clErr) return sendApiError(res, 400, clErr.code, clErr.message);
 
       // RH: on the Restricted list and within the yearly entitlement (a revision replaces its original, so skip that one)
       if (leaveType === "RH") {
@@ -2790,7 +2787,7 @@ export function registerHrRoutes(app: Express) {
       const debitDays = calculateDebitDays({ leaveType, fromDate, toDate, halfDay });
 
       if (isNextYearEntitlementLeave(leaveType, fromDate, todayYmdIst())) {
-        // CL / RH dated next year: that year's entitlement applies, not the balance that lapses on 31 December.
+        // CL / RH / Special Holiday dated next year: that year's entitlement applies, not the balance that lapses on 31 December.
         const usage = await getYearlyEntitlementUsage(db, {
           employeeId,
           leaveType,
@@ -2802,7 +2799,7 @@ export function registerHrRoutes(app: Express) {
         const limitErr = yearlyEntitlementExceededMessage(leaveType, usage, debitDays);
         if (limitErr) return sendApiError(res, 400, "LEAVE_YEAR_ENTITLEMENT_EXCEEDED", limitErr);
       } else if (isPastYearEntitlementLeave(leaveType, fromDate, todayYmdIst())) {
-        // CL / RH dated in a closed year: what was left that year applies, not the current year's balance.
+        // CL / RH / Special Holiday dated in a closed year: what was left that year applies, not the current year's balance.
         const available = await getClosedYearBalance(db, { employeeId, leaveType, fromDate, revisedFromLeaveId });
         const closedErr = closedYearBalanceMessage(leaveType, fromDate, available, debitDays);
         if (closedErr) return sendApiError(res, 400, "LEAVE_CLOSED_YEAR_BALANCE", closedErr);
@@ -3192,6 +3189,22 @@ export function registerHrRoutes(app: Express) {
         updates.rejectionRemarks = leaveRejection.remarks;
       }
       if (statusChange && newStatus === "Approved") {
+        const approveClErr = casualLeaveApplicationError(
+          existing.leaveType,
+          existing.fromDate,
+          existing.toDate,
+          existing.halfDay,
+        );
+        if (approveClErr) return sendApiError(res, 400, approveClErr.code, approveClErr.message);
+        if (existing.leaveType === "RH") {
+          const rhErr = await validateRestrictedHolidayApplication(
+            existing.employeeId,
+            existing.fromDate,
+            existing.toDate,
+            [existing.id, existing.revisedFromLeaveId].filter((id): id is string => Boolean(id && String(id).trim())),
+          );
+          if (rhErr) return sendApiError(res, 400, rhErr.code, rhErr.message);
+        }
         updates.rejectionReasonCode = null;
         updates.rejectionRemarks = null;
         updates.approvedAt = now();
@@ -3284,6 +3297,24 @@ export function registerHrRoutes(app: Express) {
         const effectiveToEdit = String((updates.toDate as string | undefined) ?? existing.toDate ?? "").trim();
         const durationErr = await validateLeaveDurationCaps(effectiveLeaveTypeEdit, effectiveFromEdit, effectiveToEdit);
         if (durationErr) return sendApiError(res, 400, "LEAVE_DURATION_CAP", durationErr);
+        const editHalfDayForRules =
+          updates.halfDay !== undefined ? (updates.halfDay as string | null) : (existing.halfDay as string | null);
+        const editClErr = casualLeaveApplicationError(
+          effectiveLeaveTypeEdit,
+          effectiveFromEdit,
+          effectiveToEdit,
+          editHalfDayForRules,
+        );
+        if (editClErr) return sendApiError(res, 400, editClErr.code, editClErr.message);
+        if (effectiveLeaveTypeEdit === "SPL_H") {
+          const duty =
+            updates.dutyDateForSplH !== undefined
+              ? String(updates.dutyDateForSplH ?? "").trim()
+              : String(existing.dutyDateForSplH ?? "").trim();
+          if (!duty) {
+            return sendApiError(res, 400, "LEAVE_SPLH_DUTY_DATE", "Duty date (in lieu of) is required for Special Holiday.");
+          }
+        }
         if (effectiveLeaveTypeEdit === "CCL") {
           const cclErr = await validateCclLifetimeCap(existing.employeeId, effectiveFromEdit, effectiveToEdit, existing.id);
           if (cclErr) return sendApiError(res, 400, "LEAVE_CCL_CAP", cclErr);
@@ -3293,7 +3324,12 @@ export function registerHrRoutes(app: Express) {
           effectiveLeaveTypeEdit === "RH" &&
           (existing.leaveType !== "RH" || effectiveFromEdit !== existing.fromDate || effectiveToEdit !== existing.toDate)
         ) {
-          const rhErr = await validateRestrictedHolidayApplication(existing.employeeId, effectiveFromEdit, effectiveToEdit, existing.id);
+          const rhErr = await validateRestrictedHolidayApplication(
+            existing.employeeId,
+            effectiveFromEdit,
+            effectiveToEdit,
+            [existing.id, existing.revisedFromLeaveId].filter((id): id is string => Boolean(id && String(id).trim())),
+          );
           if (rhErr) return sendApiError(res, 400, rhErr.code, rhErr.message);
         }
         const datesOrTypeChanged =
@@ -3325,7 +3361,10 @@ export function registerHrRoutes(app: Express) {
         }
         const existingForEmp = await db.select().from(leaveRequests).where(eq(leaveRequests.employeeId, existing.employeeId));
         const activeExisting = existingForEmp.filter(
-          (r) => r.id !== existing.id && !["Rejected", "Cancelled", "Superseded"].includes(String(r.status)),
+          (r) =>
+            r.id !== existing.id &&
+            r.id !== existing.revisedFromLeaveId &&
+            !["Rejected", "Cancelled", "Superseded"].includes(String(r.status)),
         );
         const overlaps = activeExisting.some((r) => effectiveFrom <= String(r.toDate) && effectiveTo >= String(r.fromDate));
         if (overlaps) {
@@ -3335,6 +3374,86 @@ export function registerHrRoutes(app: Express) {
             "LEAVE_OVERLAP",
             "Leave dates overlap with an existing leave request (pending/verified/approved).",
           );
+        }
+        const editHalfDay =
+          updates.halfDay !== undefined ? (updates.halfDay as string | null) : (existing.halfDay as string | null);
+        const editDebitDays = calculateDebitDays({
+          leaveType: effectiveLeaveTypeEdit,
+          fromDate: effectiveFrom,
+          toDate: effectiveTo,
+          halfDay: editHalfDay,
+        });
+        const editExcludeIds = [existing.id, existing.revisedFromLeaveId].filter(
+          (id): id is string => Boolean(id && String(id).trim()),
+        );
+        const editLeaveChanged =
+          effectiveLeaveTypeEdit !== String(existing.leaveType ?? "").trim() ||
+          effectiveFrom !== String(existing.fromDate ?? "").trim() ||
+          effectiveTo !== String(existing.toDate ?? "").trim() ||
+          String(editHalfDay ?? "") !== String(existing.halfDay ?? "");
+        // Reason-only edits keep the checks already made when the application was submitted.
+        if (editLeaveChanged && isNextYearEntitlementLeave(effectiveLeaveTypeEdit, effectiveFrom, todayYmdIst())) {
+          const usage = await getYearlyEntitlementUsage(db, {
+            employeeId: existing.employeeId,
+            leaveType: effectiveLeaveTypeEdit,
+            fromDate: effectiveFrom,
+            statuses: ["Pending", "Verified", "Approved"],
+            excludeLeaveId: editExcludeIds,
+            cfg: await getMergedSystemConfig(),
+          });
+          const limitErr = yearlyEntitlementExceededMessage(effectiveLeaveTypeEdit, usage, editDebitDays);
+          if (limitErr) return sendApiError(res, 400, "LEAVE_YEAR_ENTITLEMENT_EXCEEDED", limitErr);
+        } else if (editLeaveChanged && isPastYearEntitlementLeave(effectiveLeaveTypeEdit, effectiveFrom, todayYmdIst())) {
+          const available = await getClosedYearBalance(db, {
+            employeeId: existing.employeeId,
+            leaveType: effectiveLeaveTypeEdit,
+            fromDate: effectiveFrom,
+            revisedFromLeaveId: existing.revisedFromLeaveId,
+          });
+          const closedErr = closedYearBalanceMessage(effectiveLeaveTypeEdit, effectiveFrom, available, editDebitDays);
+          if (closedErr) return sendApiError(res, 400, "LEAVE_CLOSED_YEAR_BALANCE", closedErr);
+        } else if (editLeaveChanged && editDebitDays > 0 && !leaveTypeSkipsBalanceDebit(effectiveLeaveTypeEdit)) {
+          try {
+            let needCheck = editDebitDays;
+            if (existing.revisedFromLeaveId) {
+              const [orig] = await db
+                .select()
+                .from(leaveRequests)
+                .where(eq(leaveRequests.id, existing.revisedFromLeaveId))
+                .limit(1);
+              if (orig && orig.status === "Approved") {
+                const hasRecordedSplit = orig.debitFromSetOffDays != null || orig.debitFromBalanceDays != null;
+                const origDebit = hasRecordedSplit
+                  ? Number(orig.debitFromSetOffDays ?? 0) + Number(orig.debitFromBalanceDays ?? 0)
+                  : orig.debitDays != null
+                    ? Number(orig.debitDays)
+                    : calculateDebitDays({
+                        leaveType: orig.leaveType,
+                        fromDate: orig.fromDate,
+                        toDate: orig.toDate,
+                        halfDay: orig.halfDay,
+                      });
+                if (
+                  balanceLeaveTypeFor(effectiveLeaveTypeEdit) === balanceLeaveTypeFor(orig.leaveType) &&
+                  !isPastYearEntitlementLeave(orig.leaveType, orig.fromDate, todayYmdIst())
+                ) {
+                  needCheck = Math.max(0, editDebitDays - origDebit);
+                }
+              }
+            }
+            if (needCheck > 0) {
+              await assertSufficientBalanceForApproval(existing.employeeId, effectiveLeaveTypeEdit, needCheck);
+            }
+          } catch {
+            return sendApiError(
+              res,
+              400,
+              "LEAVE_INSUFFICIENT_BALANCE",
+              effectiveLeaveTypeEdit === "COMMUTED"
+                ? "Insufficient Half Pay Leave balance for Commuted Leave (debits at 2× calendar days)."
+                : "Insufficient leave balance for this leave type.",
+            );
+          }
         }
       }
       // Supporting doc for medical types when leave exceeds 3 days (skip on pure workflow status changes)
@@ -3440,8 +3559,8 @@ export function registerHrRoutes(app: Express) {
                 .where(eq(leaveRequests.id, orig.id));
             }
 
-            // CL / RH approved before the year it falls in: nothing is taken now; the 1 January credit is reduced by it.
-            // CL / RH approved after its year closed: checked against what was left that year; nothing is taken now.
+            // CL / RH / Special Holiday approved before the year it falls in: nothing is taken now; the 1 January credit is reduced by it.
+            // CL / RH / Special Holiday approved after its year closed: checked against what was left that year; nothing is taken now.
             let otherYearBalanceAfter: number | null = null;
             if (isNextYearEntitlementLeave(existing.leaveType, existing.fromDate, todayYmdIst())) {
               const usage = await getYearlyEntitlementUsage(tx, {

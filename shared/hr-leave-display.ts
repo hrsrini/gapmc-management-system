@@ -122,8 +122,14 @@ export function leaveTypeSkipsBalanceDebit(leaveType: string | null | undefined)
   return (LEAVE_TYPES_SKIP_BALANCE_DEBIT as readonly string[]).includes(t);
 }
 
+/** Leave types whose unused balance lapses on 31 December and is credited again on 1 January. */
+function isYearBoundLeaveType(leaveType: string | null | undefined): boolean {
+  const t = String(leaveType ?? "").trim().toUpperCase();
+  return t === "CL" || t === "RH" || t === "SPL_H";
+}
+
 /**
- * Casual Leave or Restricted Holiday dated in a later calendar year than `todayYmd`.
+ * Casual Leave, Restricted Holiday or Special Holiday dated in a later calendar year than `todayYmd`.
  * These count against that year's entitlement, not the current balance (which lapses on 31 December).
  */
 export function isNextYearEntitlementLeave(
@@ -131,13 +137,12 @@ export function isNextYearEntitlementLeave(
   fromDate: string | null | undefined,
   todayYmd: string,
 ): boolean {
-  const t = String(leaveType ?? "").trim().toUpperCase();
   const from = String(fromDate ?? "").trim();
-  return (t === "CL" || t === "RH") && /^\d{4}-\d{2}-\d{2}/.test(from) && from.slice(0, 4) > todayYmd.slice(0, 4);
+  return isYearBoundLeaveType(leaveType) && /^\d{4}-\d{2}-\d{2}/.test(from) && from.slice(0, 4) > todayYmd.slice(0, 4);
 }
 
 /**
- * Casual Leave or Restricted Holiday dated in an earlier calendar year than `todayYmd`.
+ * Casual Leave, Restricted Holiday or Special Holiday dated in an earlier calendar year than `todayYmd`.
  * These count against what was left when that year closed, not the current balance.
  */
 export function isPastYearEntitlementLeave(
@@ -145,9 +150,8 @@ export function isPastYearEntitlementLeave(
   fromDate: string | null | undefined,
   todayYmd: string,
 ): boolean {
-  const t = String(leaveType ?? "").trim().toUpperCase();
   const from = String(fromDate ?? "").trim();
-  return (t === "CL" || t === "RH") && /^\d{4}-\d{2}-\d{2}/.test(from) && from.slice(0, 4) < todayYmd.slice(0, 4);
+  return isYearBoundLeaveType(leaveType) && /^\d{4}-\d{2}-\d{2}/.test(from) && from.slice(0, 4) < todayYmd.slice(0, 4);
 }
 
 /** Medical / supporting PDF required when leave spans more than 3 calendar days. */

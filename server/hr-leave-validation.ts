@@ -59,6 +59,24 @@ export async function validateLeaveDurationCaps(leaveType: string, fromDate: str
   return null;
 }
 
+/** Casual Leave: at most 3 consecutive days, and a half day only on a single-day application. */
+export function casualLeaveApplicationError(
+  leaveType: string,
+  fromDate: string,
+  toDate: string,
+  halfDay?: string | null,
+): { code: string; message: string } | null {
+  if (leaveType.trim().toUpperCase() !== "CL") return null;
+  const days = inclusiveCalendarDays(fromDate, toDate);
+  if (days > 3) {
+    return { code: "E_LVE_004", message: "Casual Leave maximum is 3 consecutive days per application." };
+  }
+  if (halfDay && days !== 1) {
+    return { code: "LEAVE_HALF_DAY_SINGLE", message: "Half-day Casual Leave is only for single-day applications." };
+  }
+  return null;
+}
+
 /**
  * Restricted Holiday rules for a new, revised or edited application: single day, on the Holiday Master
  * list, within the yearly entitlement. `excludeLeaveId` is the leave being edited or replaced by a revision.
@@ -67,7 +85,7 @@ export async function validateRestrictedHolidayApplication(
   employeeId: string,
   fromDate: string,
   toDate: string,
-  excludeLeaveId?: string | null,
+  excludeLeaveId?: string | string[] | null,
 ): Promise<{ code: string; message: string } | null> {
   if (fromDate !== toDate) {
     return { code: "LEAVE_RH_SINGLE_DAY", message: "Restricted Holiday must be a single day." };
@@ -80,9 +98,14 @@ export async function validateRestrictedHolidayApplication(
     .select()
     .from(leaveRequests)
     .where(and(eq(leaveRequests.employeeId, employeeId), eq(leaveRequests.leaveType, "RH")));
+  const excluded = new Set(
+    (Array.isArray(excludeLeaveId) ? excludeLeaveId : [excludeLeaveId])
+      .map((id) => String(id ?? "").trim())
+      .filter(Boolean),
+  );
   const used = rows.filter(
     (r) =>
-      r.id !== excludeLeaveId &&
+      !excluded.has(r.id) &&
       !["Rejected", "Cancelled", "Superseded"].includes(String(r.status)) &&
       String(r.fromDate).startsWith(year),
   ).length;

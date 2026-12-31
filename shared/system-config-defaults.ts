@@ -132,7 +132,7 @@ export const SYSTEM_CONFIG_DEFAULTS = {
   /** M-01 Leave: RH credit / entitlement per calendar year (days) — credited on 1 Jan; unused lapses on 31 Dec. */
   leave_rh_entitlement_per_year: "2",
   /** M-01 Leave: Special Holiday credit per calendar year (days) — credited on 1 Jan; unused lapses on 31 Dec. */
-  leave_spl_h_credit_year_days: "0",
+  leave_spl_h_credit_year_days: "2",
   /** M-01 Leave: ML default days. */
   leave_ml_default_days: "180",
   /** M-01 Leave: PL default days. */

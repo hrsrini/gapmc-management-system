@@ -1,5 +1,5 @@
 /**
- * Casual Leave and Restricted Holidays applied for or approved before the year they fall in.
+ * Casual Leave, Restricted Holidays and Special Holidays applied for or approved before the year they fall in.
  *
  * employee_leave_balances holds one balance per leave type with no year, and it lapses on 31 December.
  * So a leave dated in a later year is checked against that year's entitlement, nothing is taken from the
@@ -26,9 +26,11 @@ export function employeeIsPwdForCl(category: string | null | undefined): boolean
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Days of Casual Leave or Restricted Holiday an employee is credited with for a calendar year. */
+type YearlyLeaveType = "CL" | "RH" | "SPL_H";
+
+/** Days of Casual Leave, Restricted Holiday or Special Holiday an employee is credited with for a calendar year. */
 export function yearlyEntitlementDays(
-  leaveType: "CL" | "RH",
+  leaveType: YearlyLeaveType,
   emp: { category?: string | null; joiningDate?: string | null },
   year: string,
   cfg: SystemConfig,
@@ -36,9 +38,11 @@ export function yearlyEntitlementDays(
   const key =
     leaveType === "RH"
       ? "leave_rh_entitlement_per_year"
-      : employeeIsPwdForCl(emp.category)
-        ? "leave_cl_credit_year_days_pwd"
-        : "leave_cl_credit_year_days";
+      : leaveType === "SPL_H"
+        ? "leave_spl_h_credit_year_days"
+        : employeeIsPwdForCl(emp.category)
+          ? "leave_cl_credit_year_days_pwd"
+          : "leave_cl_credit_year_days";
   const base = parseSystemConfigNumber(cfg, key);
   return round2(base * proRataFactorForPeriod(emp.joiningDate, `${year}-01-01`, `${year}-12-31`));
 }
@@ -52,12 +56,12 @@ export async function getYearlyEntitlementUsage(
     fromDate: string;
     /** Applying counts open applications too; approving counts approved leave only. */
     statuses: string[];
-    excludeLeaveId?: string | null;
+    excludeLeaveId?: string | string[] | null;
     /** Read before opening a transaction, so this does not need a second connection. */
     cfg: SystemConfig;
   },
 ): Promise<{ year: string; entitlement: number; used: number }> {
-  const leaveType = params.leaveType.trim().toUpperCase() as "CL" | "RH";
+  const leaveType = params.leaveType.trim().toUpperCase() as YearlyLeaveType;
   const year = params.fromDate.slice(0, 4);
   const [emp] = await ex
     .select({ category: employees.category, joiningDate: employees.joiningDate })
@@ -76,8 +80,13 @@ export async function getYearlyEntitlementUsage(
         like(leaveRequests.fromDate, `${year}-%`),
       ),
     );
+  const excluded = new Set(
+    (Array.isArray(params.excludeLeaveId) ? params.excludeLeaveId : [params.excludeLeaveId])
+      .map((id) => String(id ?? "").trim())
+      .filter(Boolean),
+  );
   const used = rows
-    .filter((r) => r.id !== params.excludeLeaveId)
+    .filter((r) => !excluded.has(r.id))
     .reduce((sum, r) => sum + Number(r.debitDays ?? 0), 0);
   return { year, entitlement: yearlyEntitlementDays(leaveType, emp, year, params.cfg), used: round2(used) };
 }
@@ -101,7 +110,7 @@ export function yearlyEntitlementExceededMessage(
  */
 export async function creditYearlyLeave(
   employeeId: string,
-  leaveType: "CL" | "RH",
+  leaveType: YearlyLeaveType,
   entitlement: number,
   year: string,
   newId: () => string,

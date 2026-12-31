@@ -83,7 +83,7 @@ export async function generateLeaveCancellationOrderPdf(
   const honorific = employeeMrHonorific(emp.gender, emp.maritalStatus);
   const leaveTypeLabel = LEAVE_TYPE_LABELS[lr.leaveType] ?? lr.leaveType;
   const debitDays = Number(lr.debitDays ?? 0) || 1;
-  // CL / RH approved ahead of its year and cancelled before the 1 January credit: nothing was taken, so nothing is returned.
+  // CL / RH / Special Holiday approved ahead of its year and cancelled before the 1 January credit: nothing was taken, so nothing is returned.
   const notYetDebited =
     isNextYearEntitlementLeave(lr.leaveType, lr.fromDate, orderDate) &&
     lr.debitFromBalanceDays != null &&

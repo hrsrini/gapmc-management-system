@@ -10,12 +10,13 @@
  */
 import { and, eq } from "drizzle-orm";
 import { db } from "./db";
-import { employees, employeeLeaveBalances } from "@shared/db-schema";
+import { auditLog, employees, employeeLeaveBalances } from "@shared/db-schema";
 import { getMergedSystemConfig } from "./system-config";
 import { parseSystemConfigNumber } from "./system-config";
 import { sendNotificationStub } from "./notify";
 import { writeAuditLogSystem } from "./audit";
 import { proRataFactorForPeriod } from "./hr-leave-validation";
+import { todayYmdIst } from "@shared/premises-allocation";
 import { creditYearlyLeave, employeeIsPwdForCl, yearlyEntitlementDays } from "./hr-leave-next-year";
 
 const nowIso = () => new Date().toISOString();
@@ -50,39 +51,32 @@ async function upsertBalance(
   return { before, after };
 }
 
-/** Absolute set (used for year-start SPL_H after lapse). CL / RH use creditYearlyLeave. */
-async function setBalanceAbsolute(
-  employeeId: string,
-  leaveType: string,
-  days: number,
-): Promise<{ before: number; after: number }> {
-  const [existing] = await db
-    .select()
-    .from(employeeLeaveBalances)
-    .where(and(eq(employeeLeaveBalances.employeeId, employeeId), eq(employeeLeaveBalances.leaveType, leaveType)))
-    .limit(1);
-  const before = existing ? Number(existing.balanceDays ?? 0) : 0;
-  const after = Math.max(0, days);
-  const ts = nowIso();
-  if (existing) {
-    await db
-      .update(employeeLeaveBalances)
-      .set({ balanceDays: after, updatedAt: ts })
-      .where(eq(employeeLeaveBalances.id, existing.id));
-  } else if (after > 0) {
-    await db.insert(employeeLeaveBalances).values({
-      id: cryptoId(),
-      employeeId,
-      leaveType,
-      balanceDays: after,
-      updatedAt: ts,
-    });
-  }
-  return { before, after };
-}
-
 function cryptoId(): string {
   return `lb_${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`;
+}
+
+function previousYmdIst(ymd: string): string {
+  const noonIst = new Date(`${ymd}T12:00:00+05:30`);
+  return todayYmdIst(new Date(noonIst.getTime() - 24 * 60 * 60 * 1000));
+}
+
+async function accrualRecordExists(recordId: string): Promise<boolean> {
+  const [row] = await db.select({ id: auditLog.id }).from(auditLog).where(eq(auditLog.recordId, recordId)).limit(1);
+  return Boolean(row);
+}
+
+export function isLeaveCloseDay(ymd: string): boolean {
+  const md = ymd.slice(5);
+  return md === "06-30" || md === "12-31";
+}
+
+function isCloseDay(ymd: string): boolean {
+  return isLeaveCloseDay(ymd);
+}
+
+function isCreditDay(ymd: string): boolean {
+  const md = ymd.slice(5);
+  return md === "01-01" || md === "07-01";
 }
 
 function halfYearEndForCreditStart(monthDay: string, year: string): string {
@@ -93,19 +87,18 @@ function halfYearEndForCreditStart(monthDay: string, year: string): string {
 
 const YEAR_LAPSE_TYPES = ["CL", "RH", "SPL_H"] as const;
 
-export async function runHrLeaveAccrual(): Promise<{
+export async function runHrLeaveAccrual(asOfYmd = todayYmdIst()): Promise<{
   credited: number;
   warnings: number;
   settled: number;
   lapsed: number;
 }> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = asOfYmd;
   const monthDay = today.slice(5); // MM-DD
   const year = today.slice(0, 4);
   const cfg = await getMergedSystemConfig();
   const elHalf = parseSystemConfigNumber(cfg, "leave_el_credit_half_year_days");
   const hplHalf = parseSystemConfigNumber(cfg, "leave_hpl_credit_half_year_days");
-  const splHYear = parseSystemConfigNumber(cfg, "leave_spl_h_credit_year_days");
   const elCap = parseSystemConfigNumber(cfg, "leave_el_cap_days") || 300;
   const elSetOffThreshold = parseSystemConfigNumber(cfg, "leave_el_setoff_threshold_days") || 285;
 
@@ -120,9 +113,11 @@ export async function runHrLeaveAccrual(): Promise<{
   const doYearStartCredit = monthDay === "01-01";
   const doYearEndLapse = monthDay === "12-31";
   const doElSetOffSettle = monthDay === "06-30" || monthDay === "12-31";
+  const closeAlreadyDone = isCloseDay(today) && (await accrualRecordExists(`leave_accrual_run:close:${today}`));
+  const creditAlreadyDone = isCreditDay(today) && (await accrualRecordExists(`leave_accrual_run:credit:${today}`));
 
   // 31 Dec: unused CL / RH / Special Holiday lapse (do not carry forward).
-  if (doYearEndLapse) {
+  if (doYearEndLapse && !closeAlreadyDone) {
     for (const e of list) {
       for (const leaveType of YEAR_LAPSE_TYPES) {
         const [bal] = await db
@@ -156,7 +151,7 @@ export async function runHrLeaveAccrual(): Promise<{
   }
 
   // End-of-half-year: credit remaining set-off into balance (≤300), then clear set-off
-  if (doElSetOffSettle) {
+  if (doElSetOffSettle && !closeAlreadyDone) {
     for (const e of list) {
       const [elBal] = await db
         .select()
@@ -198,9 +193,9 @@ export async function runHrLeaveAccrual(): Promise<{
     }
   }
 
-  if (doElHalf || doHplHalf || doYearStartCredit) {
+  if ((doElHalf || doHplHalf || doYearStartCredit) && !creditAlreadyDone) {
     for (const e of list) {
-      if (doElHalf && elHalf > 0) {
+      if (doElHalf && elHalf > 0 && !(await accrualRecordExists(`leave_credit:${e.id}:EL:${today}`))) {
         const periodStart = monthDay === "01-01" ? `${year}-01-01` : `${year}-07-01`;
         const periodEnd = monthDay === "01-01" ? `${year}-06-30` : `${year}-12-31`;
         const elCreditRaw = elHalf * proRataFactorForPeriod(e.joiningDate, periodStart, periodEnd);
@@ -282,7 +277,7 @@ export async function runHrLeaveAccrual(): Promise<{
         }
       }
 
-      if (doHplHalf && hplHalf > 0) {
+      if (doHplHalf && hplHalf > 0 && !(await accrualRecordExists(`leave_credit:${e.id}:HPL:${today}`))) {
         const periodStart = monthDay === "01-01" ? `${year}-01-01` : `${year}-07-01`;
         const periodEnd = monthDay === "01-01" ? `${year}-06-30` : `${year}-12-31`;
         const hplCredit =
@@ -308,12 +303,9 @@ export async function runHrLeaveAccrual(): Promise<{
       }
 
       if (doYearStartCredit) {
-        const periodStart = `${year}-01-01`;
-        const periodEnd = `${year}-12-31`;
-        const factor = proRataFactorForPeriod(e.joiningDate, periodStart, periodEnd);
-
-        // CL / RH: credit the year's entitlement less any leave already approved for this year.
-        for (const leaveType of ["CL", "RH"] as const) {
+        // CL / RH / Special Holiday: credit the year's entitlement less any leave already approved for this year.
+        for (const leaveType of ["CL", "RH", "SPL_H"] as const) {
+          if (await accrualRecordExists(`leave_credit:${e.id}:${leaveType}:${today}`)) continue;
           const entitlement = yearlyEntitlementDays(leaveType, e, year, cfg);
           if (entitlement <= 0) continue;
           const { before, after, approvedInAdvance } = await creditYearlyLeave(e.id, leaveType, entitlement, year, cryptoId);
@@ -334,28 +326,6 @@ export async function runHrLeaveAccrual(): Promise<{
               rule: "calendar-year credit (1 Jan) less leave already approved for the year; prior unused lapsed 31 Dec",
             },
           });
-        }
-
-        if (splHYear > 0) {
-          const splCredit = Math.round(splHYear * factor * 100) / 100;
-          if (splCredit > 0) {
-            const { before, after } = await setBalanceAbsolute(e.id, "SPL_H", splCredit);
-            credited += 1;
-            await writeAuditLogSystem({
-              module: "M-01",
-              action: "LeaveCredit",
-              recordId: `leave_credit:${e.id}:SPL_H:${today}`,
-              afterValue: {
-                employeeId: e.id,
-                leaveType: "SPL_H",
-                creditedDays: splCredit,
-                before,
-                after,
-                date: today,
-                rule: "calendar-year credit (1 Jan); unused lapses 31 Dec",
-              },
-            });
-          }
         }
       }
     }
@@ -391,5 +361,59 @@ export async function runHrLeaveAccrual(): Promise<{
     }
   }
 
+  if (isCloseDay(today) && !closeAlreadyDone) {
+    await writeAuditLogSystem({
+      module: "M-01",
+      action: "LeaveAccrualRun",
+      recordId: `leave_accrual_run:close:${today}`,
+      afterValue: { date: today, lapsed, settled },
+    });
+  }
+  if (isCreditDay(today) && !creditAlreadyDone) {
+    await writeAuditLogSystem({
+      module: "M-01",
+      action: "LeaveAccrualRun",
+      recordId: `leave_accrual_run:credit:${today}`,
+      afterValue: { date: today, credited },
+    });
+  }
+
   return { credited, warnings, settled, lapsed };
+}
+
+async function runCloseIfMissed(ymd: string): Promise<void> {
+  if (!isCloseDay(ymd) || (await accrualRecordExists(`leave_accrual_run:close:${ymd}`))) return;
+  const r = await runHrLeaveAccrual(ymd);
+  console.log(`Cron M-01: caught up leave close ${ymd} credited=${r.credited} settled=${r.settled} lapsed=${r.lapsed}`);
+}
+
+async function runCreditIfMissed(ymd: string): Promise<void> {
+  if (!isCreditDay(ymd) || (await accrualRecordExists(`leave_accrual_run:credit:${ymd}`))) return;
+  const r = await runHrLeaveAccrual(ymd);
+  console.log(`Cron M-01: caught up leave credit ${ymd} credited=${r.credited} settled=${r.settled} lapsed=${r.lapsed}`);
+}
+
+/**
+ * Catch up only the year-boundary run that may just have been missed.
+ * A close day is settled just after midnight IST on the next day, so 31 December
+ * leave can still use that day's balance.
+ * Older half-years are not replayed, so a first start does not add a past July credit.
+ */
+export async function catchUpHrLeaveAccrual(): Promise<void> {
+  const today = todayYmdIst();
+  const yesterday = previousYmdIst(today);
+  const dayBefore = previousYmdIst(yesterday);
+
+  if (isCloseDay(yesterday)) {
+    await runCloseIfMissed(yesterday);
+  }
+  // 2 January / 2 July: the previous day's credit, and the close before it, can still be recovered.
+  if (isCreditDay(yesterday)) {
+    await runCloseIfMissed(dayBefore);
+    await runCreditIfMissed(yesterday);
+  }
+  if (isCreditDay(today)) {
+    await runCloseIfMissed(yesterday);
+    await runCreditIfMissed(today);
+  }
 }

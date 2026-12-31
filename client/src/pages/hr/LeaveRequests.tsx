@@ -2460,6 +2460,22 @@ export default function LeaveRequests() {
                 }
                 const lt = newLeaveType.trim().toUpperCase() || "EL";
                 const calDays = inclusiveCalendarDays(fromDate, toDate);
+                if (lt === "CL" && calDays > 3) {
+                  toast({
+                    title: "Casual Leave limit",
+                    description: "Casual Leave maximum is 3 consecutive days per application.",
+                    variant: "destructive",
+                  });
+                  return;
+                }
+                if (lt === "SPL_H" && !newDutyDate.trim()) {
+                  toast({
+                    title: "Duty date required",
+                    description: "Enter the duty date this Special Holiday is taken in lieu of.",
+                    variant: "destructive",
+                  });
+                  return;
+                }
                 if (leaveSupportingDocRequired(lt, calDays) && !newDocUrl.trim()) {
                   toast({
                     title: "Supporting document required",
@@ -3147,6 +3163,18 @@ export default function LeaveRequests() {
                 </div>
               </div>
             )}
+            {isNextYearEntitlementLeave(editLeaveType, editFrom, todayYmd) && (
+              <p className="text-xs text-muted-foreground">
+                This date is in {editFrom.slice(0, 4)}, so it counts against the {editFrom.slice(0, 4)} entitlement, not
+                the current balance.
+              </p>
+            )}
+            {isPastYearEntitlementLeave(editLeaveType, editFrom, todayYmd) && (
+              <p className="text-xs text-muted-foreground">
+                This date is in {editFrom.slice(0, 4)}, so it counts against the balance left on 31/12/{editFrom.slice(0, 4)},
+                not the current balance.
+              </p>
+            )}
             {editPublicHolidaysInPeriod.length > 0 && (
               <div
                 className={
@@ -3191,6 +3219,14 @@ export default function LeaveRequests() {
                   toast({
                     title: "Invalid dates",
                     description: "From and To must be valid calendar dates with a 4-digit year (e.g. 2026).",
+                    variant: "destructive",
+                  });
+                  return;
+                }
+                if (editLeaveType === "CL" && inclusiveCalendarDays(fromDate, toDate) > 3) {
+                  toast({
+                    title: "Casual Leave limit",
+                    description: "Casual Leave maximum is 3 consecutive days per application.",
                     variant: "destructive",
                   });
                   return;

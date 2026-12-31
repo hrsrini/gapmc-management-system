@@ -1,5 +1,5 @@
 /**
- * Casual Leave and Restricted Holidays entered, approved, cancelled or revised after the year they fall in.
+ * Casual Leave, Restricted Holidays and Special Holidays entered, approved, cancelled or revised after the year they fall in.
  *
  * By then employee_leave_balances holds the new year's balance, so it must not be used or changed.
  * The leave is checked against what was left when its own year closed, and records a 0-day debit.

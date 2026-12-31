@@ -224,20 +224,41 @@ app.use((req, res, next) => {
     log("Cron M-01 HR retirement reminders scheduled (daily 07:15)");
   }
 
-  if (process.env.CRON_HR_LEAVE_ACCRUAL === "true") {
+  // Production runs the year-end job unless it is explicitly switched off. Local development stays off,
+  // because a local server can point at the live database.
+  const leaveAccrualEnabled =
+    process.env.CRON_HR_LEAVE_ACCRUAL === "true" ||
+    (process.env.NODE_ENV === "production" && process.env.CRON_HR_LEAVE_ACCRUAL !== "false");
+  if (leaveAccrualEnabled) {
     const cron = await import("node-cron");
-    const { runHrLeaveAccrual } = await import("./cron-hr-leave-accrual");
-    cron.default.schedule("45 7 * * *", async () => {
-      try {
-        const r = await runHrLeaveAccrual();
-        log(
-          `Cron M-01: HR leave accrual credited=${r.credited} warnings=${r.warnings} settled=${r.settled} lapsed=${r.lapsed}`,
-        );
-      } catch (e) {
-        console.error("Cron M-01 HR leave accrual failed:", e);
-      }
-    });
-    log("Cron M-01 HR leave accrual scheduled (daily 07:45)");
+    const { runHrLeaveAccrual, catchUpHrLeaveAccrual, isLeaveCloseDay } = await import("./cron-hr-leave-accrual");
+    const { todayYmdIst } = await import("@shared/premises-allocation");
+    // Just after midnight IST: close yesterday if it was 30 June or 31 December, then credit today.
+    // Do not run today's close at 00:15 — that would lapse 31 December balances at the start of the day.
+    cron.default.schedule(
+      "15 0 * * *",
+      async () => {
+        try {
+          await catchUpHrLeaveAccrual();
+        } catch (e) {
+          console.error("Cron M-01 HR leave accrual catch-up failed:", e);
+          return;
+        }
+        const today = todayYmdIst();
+        if (isLeaveCloseDay(today)) return;
+        try {
+          const r = await runHrLeaveAccrual();
+          log(
+            `Cron M-01: HR leave accrual credited=${r.credited} warnings=${r.warnings} settled=${r.settled} lapsed=${r.lapsed}`,
+          );
+        } catch (e) {
+          console.error("Cron M-01 HR leave accrual failed:", e);
+        }
+      },
+      { timezone: "Asia/Kolkata" },
+    );
+    log("Cron M-01 HR leave accrual scheduled (daily 00:15 IST; close runs after the close day ends)");
+    void catchUpHrLeaveAccrual().catch((e) => console.error("Cron M-01 HR leave accrual catch-up failed:", e));
   }
 
   if (process.env.CRON_OPERATIONAL_DIGEST === "true") {
